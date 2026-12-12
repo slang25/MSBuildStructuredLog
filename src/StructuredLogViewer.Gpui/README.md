@@ -1,7 +1,9 @@
 # StructuredLogViewer.Gpui (spike)
 
-The viewer front end written directly on Zed's [`gpui`](https://gpui.rs)
-crate, with the .NET engine behind `libmslog.dylib`, the NativeAOT bridge
+The viewer front end written directly on [GPUI Fast](https://github.com/longbridge/gpui-fast),
+the retained-mode fork of Zed's [`gpui`](https://gpui.rs) (same crate names
+and API; a view that nothing it read changed is not rendered, laid out or
+painted again), with the .NET engine behind `libmslog.dylib`, the NativeAOT bridge
 in `../StructuredLogViewer.NativeBridge`. Going straight to the Rust crate has
 the whole framework available: system font and weights, `uniform_list`,
 custom `Element`s, native menus, file dialogs, clipboard, drag-and-drop,
@@ -30,9 +32,18 @@ cargo run -- path/to/build.binlog --find TargetFramework
 cargo test                                                           # lexer / files-tree tests
 ```
 
-`rust-toolchain.toml` pins the Rust version Zed's gpui needs (1.97.1);
+`rust-toolchain.toml` pins the Rust version the gpui-fast rev needs
+(1.100.0, plus the `wasm32-unknown-unknown` target for the web build);
 rustup installs it for this directory only. The first build compiles gpui
-(≈2 min on an M-series Mac); later builds are seconds.
+(≈2 min on an M-series Mac or a 16-core Linux box); later builds are seconds.
+
+Retained mode has one rule for application code: whatever a `render` (or a
+`canvas` paint) reads must live in an entity, a global or list/scroll state,
+or the change must be `cx.notify()`d. Reading the pointer position or the
+modifier keys during a draw is tracked too, and redraws that view on every
+pointer move — which is why the scrollbars keep their hover flag themselves.
+`GPUI_VIEW_RETENTION=0` draws every view from scratch, as upstream gpui
+does, to rule retention in or out when something looks stale.
 
 Two cargo features matter on macOS, both set in `Cargo.toml`:
 
@@ -141,8 +152,10 @@ bridge's `out/` folder in the source tree.
   `canvas` over the content: it reads the geometry off the `ScrollHandle`
   each frame, paints a thumb per overflowing axis, and registers
   *window-level* mouse handlers so a drag survives the pointer leaving the
-  thumb. Used by the tree, both search panes, the files panes, the inspector,
-  favorites and the editor.
+  thumb. Paint never calls `window.mouse_position()` (see Retained mode
+  above): a window-level listener records the pointer crossing the region
+  and notifies only then. Used by the tree, both search panes, the files
+  panes, the inspector, favorites and the editor.
 - `theme.rs` — light/dark palettes following the window appearance.
 
 Verified on the checked-in `msbuild.binlog` by window capture: load, tree

@@ -173,6 +173,9 @@ namespace Microsoft.Build.Logging.StructuredLogger
                     TaskParameter
                     UninitializedPropertyRead
                     AssemblyLoaded
+                    MSBuildServerLifecycle
+                    AssemblyResolutionSearchTrace
+                    AssemblyConflictDependencyDetails
                     ExtendedMessage
                 BuildStatus
                     TaskStarted
@@ -184,11 +187,13 @@ namespace Microsoft.Build.Logging.StructuredLogger
                     BuildStarted
                     BuildFinished
                     BuildCanceled
+                    LoggersRegistered
                     ProjectEvaluationStarted
                     ProjectEvaluationFinished
                 BuildError
                     ExtendedBuildError
                 BuildWarning
+                    AssemblyConflictWarning
                     ExtendedBuildWarning
                 CustomBuild
                     ExternalProjectStarted
@@ -207,12 +212,14 @@ namespace Microsoft.Build.Logging.StructuredLogger
                 case TargetStartedEventArgs targetStarted: return Write(targetStarted);
                 case TargetFinishedEventArgs targetFinished: return Write(targetFinished);
                 case BuildErrorEventArgs buildError: return Write(buildError);
+                case AssemblyConflictWarningEventArgs assemblyConflictWarning: return Write(assemblyConflictWarning);
                 case BuildWarningEventArgs buildWarning: return Write(buildWarning);
                 case ProjectStartedEventArgs projectStarted: return Write(projectStarted);
                 case ProjectFinishedEventArgs projectFinished: return Write(projectFinished);
                 case BuildStartedEventArgs buildStarted: return Write(buildStarted);
                 case BuildFinishedEventArgs buildFinished: return Write(buildFinished);
                 case BuildCanceledEventArgs buildCanceled: return Write(buildCanceled);
+                case LoggersRegisteredEventArgs loggersRegistered: return Write(loggersRegistered);
                 case BuildSubmissionStartedEventArgs buildSubmissionStarted: return Write(buildSubmissionStarted);
                 case ProjectEvaluationStartedEventArgs projectEvaluationStarted: return Write(projectEvaluationStarted);
                 case ProjectEvaluationFinishedEventArgs projectEvaluationFinished: return Write(projectEvaluationFinished);
@@ -518,9 +525,145 @@ namespace Microsoft.Build.Logging.StructuredLogger
                 case CriticalBuildMessageEventArgs criticalBuildMessage: return Write(criticalBuildMessage);
                 case AssemblyLoadBuildEventArgs assemblyLoad: return Write(assemblyLoad);
                 case BuildCheckResultMessage buildCheckMessage: return Write(buildCheckMessage);
+                case MSBuildServerLifecycleEventArgs serverLifecycle: return Write(serverLifecycle);
+                case AssemblyResolutionSearchTraceEventArgs assemblyResolutionSearchTrace: return Write(assemblyResolutionSearchTrace);
+                case AssemblyConflictDependencyDetailsMessageEventArgs assemblyConflictDependencyDetails: return Write(assemblyConflictDependencyDetails);
                 default: // actual BuildMessageEventArgs
                     WriteMessageFields(e, writeImportance: true);
                     return BinaryLogRecordKind.Message;
+            }
+        }
+
+        // The field order of the five Write methods below matches dotnet/msbuild's BuildEventArgsWriter
+        // and BuildEventArgsReader.Read* for the same record kinds (binlog formats 26, 27 and 28).
+
+        private BinaryLogRecordKind Write(LoggersRegisteredEventArgs e)
+        {
+            WriteBuildEventArgsFields(e);
+            Write(e.Loggers.Count);
+            foreach (var logger in e.Loggers)
+            {
+                WriteDeduplicatedString(logger.LoggerName);
+                WriteDeduplicatedString(logger.Parameters);
+                Write(logger.Verbosity.HasValue);
+                if (logger.Verbosity.HasValue)
+                {
+                    Write((int)logger.Verbosity.Value);
+                }
+
+                Write(logger.OutputFilePaths.Count);
+                foreach (var path in logger.OutputFilePaths)
+                {
+                    WriteDeduplicatedString(path);
+                }
+            }
+
+            return BinaryLogRecordKind.LoggersRegistered;
+        }
+
+        private BinaryLogRecordKind Write(MSBuildServerLifecycleEventArgs e)
+        {
+            WriteMessageFields(e, writeMessage: true, writeImportance: true);
+            Write((int)e.Kind);
+            Write(e.ProcessId);
+            WriteDeduplicatedString(e.Reason);
+            WriteDeduplicatedString(e.ReasonCode);
+            Write(e.ShortLived);
+            return BinaryLogRecordKind.MSBuildServerLifecycle;
+        }
+
+        private BinaryLogRecordKind Write(AssemblyResolutionSearchTraceEventArgs e)
+        {
+            WriteMessageFields(e, writeMessage: false, writeImportance: true);
+            WriteDeduplicatedString(e.RequestedAssemblyName);
+            WriteDeduplicatedString(e.TargetProcessorArchitecture);
+
+            Write(e.SearchAttempts.Count);
+            AssemblyResolutionSearchAttempt previous = null;
+            for (int i = 0; i < e.SearchAttempts.Count; i++)
+            {
+                AssemblyResolutionSearchAttempt attempt = e.SearchAttempts[i];
+                AssemblyResolutionSearchAttemptContext unchangedContext = attempt.GetUnchangedContext(previous);
+                Write((byte)unchangedContext);
+                WriteDeduplicatedString(attempt.FileNameAttempted);
+                if ((unchangedContext & AssemblyResolutionSearchAttemptContext.SearchPathUnchanged) == 0)
+                {
+                    WriteDeduplicatedString(attempt.SearchPath);
+                }
+
+                if ((unchangedContext & AssemblyResolutionSearchAttemptContext.ParentAssemblyUnchanged) == 0)
+                {
+                    WriteDeduplicatedString(attempt.ParentAssembly);
+                }
+
+                WriteDeduplicatedString(attempt.AssemblyName);
+                Write((int)attempt.Result);
+                WriteDeduplicatedString(attempt.ProcessorArchitecture);
+                if ((unchangedContext & AssemblyResolutionSearchAttemptContext.AssemblyFoldersExUnchanged) == 0)
+                {
+                    Write(attempt.IsAssemblyFoldersExSearch);
+                }
+
+                previous = attempt;
+            }
+
+            return BinaryLogRecordKind.AssemblyResolutionSearchTrace;
+        }
+
+        private BinaryLogRecordKind Write(AssemblyConflictDependencyDetailsMessageEventArgs e)
+        {
+            WriteMessageFields(e, writeMessage: false, writeImportance: true);
+            WriteAssemblyConflictReferenceDetails(e.Victor);
+            WriteAssemblyConflictReferenceDetails(e.Victim);
+            return BinaryLogRecordKind.AssemblyConflictDependencyDetails;
+        }
+
+        private BinaryLogRecordKind Write(AssemblyConflictWarningEventArgs e)
+        {
+            // The eight diagnostic fields of a BuildWarningEventArgs, without Message or Arguments:
+            // the reader rebuilds the message from the structured fields.
+            WriteBuildEventArgsFields(e, writeMessage: false);
+            WriteDeduplicatedString(e.Subcategory);
+            WriteDeduplicatedString(e.Code);
+            WriteDeduplicatedString(e.File);
+            WriteDeduplicatedString(e.ProjectFile);
+            Write(e.LineNumber);
+            Write(e.ColumnNumber);
+            Write(e.EndLineNumber);
+            Write(e.EndColumnNumber);
+
+            WriteDeduplicatedString(e.SimpleAssemblyName);
+            Write((int)e.LossReason);
+            WriteAssemblyConflictReferenceDetails(e.Victor);
+            WriteAssemblyConflictReferenceDetails(e.Victim);
+
+            return BinaryLogRecordKind.AssemblyConflictWarning;
+        }
+
+        private void WriteAssemblyConflictReferenceDetails(AssemblyConflictReferenceDetails details)
+        {
+            WriteDeduplicatedString(details.FusionName);
+            WriteDeduplicatedString(details.FullPath);
+            Write(details.IsPrimary);
+            Write(details.IsResolved);
+            WriteDeduplicatedString(details.UnresolvedPrimaryItemSpec);
+
+            Write(details.PrimarySourceItemSpecs.Count);
+            for (int i = 0; i < details.PrimarySourceItemSpecs.Count; i++)
+            {
+                WriteDeduplicatedString(details.PrimarySourceItemSpecs[i]);
+            }
+
+            Write(details.Dependees.Count);
+            for (int i = 0; i < details.Dependees.Count; i++)
+            {
+                AssemblyConflictDependee dependee = details.Dependees[i];
+                WriteDeduplicatedString(dependee.DependeeFullPath);
+                Write(dependee.SourceItemSpecs.Count);
+                for (int j = 0; j < dependee.SourceItemSpecs.Count; j++)
+                {
+                    WriteDeduplicatedString(dependee.SourceItemSpecs[j]);
+                }
             }
         }
 

@@ -110,4 +110,6 @@ jobs:
   # Not built here: src/StructuredLogViewer.Web/engine. Its toolchain is pinned
   # to a specific SDK + workload-manifest layout on a dev machine (see that
   # directory's README and build.sh); reproducing it on a hosted runner is a
-  # separate piece of work.
+  # separate piece of work. Nor src/StructuredLogViewer.Web/engine-wasi: its
+  # build fetches a csharpc toolchain and compiles csharpc from source (~4 GB
+  # peak); see its README.

@@ -82,8 +82,8 @@ namespace StructuredLogViewer.Avalonia.Controls
             textView.PointerHoverStopped += (sender, e) => CloseToolTip();
         }
 
-        private int lastQuickInfoStart;
-        private int lastQuickInfoEnd;
+        private int lastQuickInfoStart = -1;
+        private int lastQuickInfoEnd = -1;
 
         public void RaiseGoToProperty(string property)
         {
@@ -94,7 +94,14 @@ namespace StructuredLogViewer.Avalonia.Controls
         {
             var offset = GetOffsetFromMousePosition(mousePosition);
 
-            if (offset >= 0 && lastQuickInfoStart != -1 && lastQuickInfoEnd != -1)
+            // Only skip the recomputation while the tooltip for that word is still showing;
+            // it can be closed without going through CloseToolTip (e.g. by a pointer press),
+            // and then the cached range must not block reopening it.
+            if (offset >= 0 &&
+                lastQuickInfoStart != -1 &&
+                lastQuickInfoEnd != -1 &&
+                textViewerControl?.TextEditor?.TextArea?.TextView is { } openTextView &&
+                ToolTip.GetIsOpen(openTextView))
             {
                 if (offset >= lastQuickInfoStart && offset <= lastQuickInfoEnd)
                 {
@@ -111,8 +118,6 @@ namespace StructuredLogViewer.Avalonia.Controls
                 out string title)
                 || string.IsNullOrEmpty(type) || string.IsNullOrEmpty(title))
             {
-                lastQuickInfoStart = -1;
-                lastQuickInfoEnd = -1;
                 CloseToolTip();
                 return;
             }
@@ -150,6 +155,8 @@ namespace StructuredLogViewer.Avalonia.Controls
 
         private void CloseToolTip()
         {
+            lastQuickInfoStart = -1;
+            lastQuickInfoEnd = -1;
             var textView = textViewerControl?.TextEditor?.TextArea?.TextView;
             if (textView != null)
             {

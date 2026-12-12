@@ -27,7 +27,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The browser-wasm engine (src/StructuredLogViewer.Web/engine) reuses the bridge classes behind a JSExport dispatcher. -->
+    <!-- The dotnet.js web engine (src/StructuredLogViewer.Web/engine) reuses the bridge classes behind a JSExport dispatcher.
+         (The csharpc one, engine-wasi, compiles them in from source instead.) -->
     <InternalsVisibleTo Include="StructuredLogViewer.WebEngine" />
   </ItemGroup>
 

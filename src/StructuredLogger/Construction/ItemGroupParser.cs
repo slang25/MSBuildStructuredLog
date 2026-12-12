@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using Microsoft.Build.Framework;
 
 namespace Microsoft.Build.Logging.StructuredLogger
 {
@@ -7,6 +8,95 @@ namespace Microsoft.Build.Logging.StructuredLogger
     {
         [ThreadStatic]
         private static List<Span> lineSpans;
+
+        /// <summary>
+        /// Adds the two header lines of a structured RAR conflict (binlog format 28): the
+        /// "There was a conflict between ..." line and the line that says why the victim lost.
+        /// Same text as MSBuild's AssemblyConflictMessageFormatter.FormatHeaderOnly, so the tree
+        /// matches what <see cref="ParseThereWasAConflict"/> builds from the legacy message.
+        /// </summary>
+        public static void AddConflictHeader(
+            TreeNode parent,
+            string victorFusionName,
+            string victimFusionName,
+            AssemblyConflictLossReason lossReason,
+            bool victimIsPrimary,
+            StringCache stringTable)
+        {
+            AddItem(parent, string.Format(Strings.ConflictFound, victorFusionName, victimFusionName), stringTable);
+
+            string reason = lossReason switch
+            {
+                AssemblyConflictLossReason.HadLowerVersion
+                    => string.Format(Strings.ConflictHigherVersionChosen, victorFusionName),
+                AssemblyConflictLossReason.WasNotPrimary
+                    => string.Format(Strings.ConflictPrimaryChosen, victorFusionName, victimFusionName),
+                AssemblyConflictLossReason.InsolubleConflict when !victimIsPrimary
+                    => string.Format(Strings.ConflictUnsolvable, victorFusionName, victimFusionName),
+                _ => null,
+            };
+
+            if (reason != null)
+            {
+                AddItem(parent, reason, stringTable);
+            }
+        }
+
+        /// <summary>
+        /// Adds the "References which depend on ..." subtree for one side of a structured RAR
+        /// conflict (binlog format 28). Same text and nesting as MSBuild's
+        /// AssemblyConflictMessageFormatter.AppendReferenceDetails, so the tree matches what
+        /// <see cref="ParseThereWasAConflict"/> builds from the legacy message:
+        /// the header, then each referencing file, then the project items that caused it.
+        /// </summary>
+        /// <param name="isVictor">
+        /// true for the reference that won the conflict ("References which depend on"),
+        /// false for the one that lost ("References which depend on or have been unified to").
+        /// </param>
+        public static void AddConflictReferenceDetails(TreeNode parent, AssemblyConflictReferenceDetails details, bool isVictor, StringCache stringTable)
+        {
+            if (details == null)
+            {
+                return;
+            }
+
+            string headerFormat = isVictor ? Strings.ConflictReferenceDependsOn : Strings.ConflictUnifiedReferenceDependsOn;
+            var header = AddItem(parent, string.Format(headerFormat, details.FusionName, details.FullPath), stringTable);
+
+            if (details.IsPrimary && !details.IsResolved)
+            {
+                AddItem(header, string.Format(Strings.ConflictUnresolvedPrimaryItemSpec, details.UnresolvedPrimaryItemSpec), stringTable);
+            }
+            else if (details.IsPrimary && details.IsResolved)
+            {
+                AddReferencingFile(header, details.FullPath, details.PrimarySourceItemSpecs, stringTable);
+            }
+
+            foreach (var dependee in details.Dependees)
+            {
+                AddReferencingFile(header, dependee.DependeeFullPath, dependee.SourceItemSpecs, stringTable);
+            }
+        }
+
+        private static void AddReferencingFile(TreeNode parent, string fullPath, IReadOnlyList<string> sourceItemSpecs, StringCache stringTable)
+        {
+            var file = AddItem(parent, fullPath, stringTable);
+            var includes = AddItem(file, string.Format(Strings.ConflictPrimarySourceItemsForReference, fullPath), stringTable);
+            if (sourceItemSpecs != null)
+            {
+                foreach (var itemSpec in sourceItemSpecs)
+                {
+                    AddItem(includes, itemSpec, stringTable);
+                }
+            }
+        }
+
+        private static Item AddItem(TreeNode parent, string text, StringCache stringTable)
+        {
+            var item = new Item { Text = stringTable.Intern(text) };
+            parent.AddChild(item);
+            return item;
+        }
 
         /// <summary>
         /// Parses a log output string to a list of Items (e.g. ItemGroup with metadata or property string).

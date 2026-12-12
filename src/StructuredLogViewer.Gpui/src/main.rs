@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-//! MSBuild Structured Log Viewer on Zed's GPUI.
+//! MSBuild Structured Log Viewer on GPUI (the gpui-fast fork of Zed's GPUI).
 //!
 //! Native: the .NET engine behind the NativeAOT bridge (`libmslog.dylib`).
 //! Web: the same engine as browser-wasm in a Web Worker; gpui renders to a
@@ -55,7 +55,15 @@ fn configure(cx: &mut App) {
     cx.on_action(|_: &Quit, cx| cx.quit());
 }
 
-fn open_main_window(cx: &mut App, host: engine::Host, launch: Launch) -> gpui::WindowHandle<Workspace> {
+/// Opens the main window and hands it to `then` once it exists: gpui-fast's
+/// `open_window` is a task (the window is built on the next turn of the
+/// event loop), not a handle.
+fn open_main_window(
+    cx: &mut App,
+    host: engine::Host,
+    launch: Launch,
+    then: impl FnOnce(gpui::WindowHandle<Workspace>, &mut App) + 'static,
+) {
     let bounds = Bounds::centered(None, size(px(1400.), px(900.)), cx);
     #[cfg(not(target_family = "wasm"))]
     let titlebar = Some(gpui::TitlebarOptions {
@@ -66,7 +74,7 @@ fn open_main_window(cx: &mut App, host: engine::Host, launch: Launch) -> gpui::W
     #[cfg(target_family = "wasm")]
     let titlebar = None;
 
-    cx.open_window(
+    let opening = cx.open_window(
         WindowOptions {
             titlebar,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -83,8 +91,12 @@ fn open_main_window(cx: &mut App, host: engine::Host, launch: Launch) -> gpui::W
             cx.set_global(Theme::for_appearance(window.appearance()));
             cx.new(|cx| Workspace::new(host, launch, cx))
         },
-    )
-    .expect("open window")
+    );
+    cx.spawn(async move |cx| {
+        let window = opening.await.expect("open window");
+        cx.update(|cx| then(window, cx));
+    })
+    .detach();
 }
 
 // ---------------------------------------------------------------- native
@@ -153,20 +165,21 @@ fn main() {
         ]);
 
         let host = engine::Host { engine: engine.clone(), executor: cx.background_executor().clone() };
-        let window = open_main_window(cx, host, launch);
-        window
-            .update(cx, |workspace, window, cx| {
-                if let Some(path) = path {
-                    let path = std::path::absolute(&path).unwrap_or(path);
-                    workspace.open(engine::OpenSource::Path(path), cx);
-                }
-                window.focus(&gpui::Focusable::focus_handle(workspace, cx), cx);
-                cx.activate(true);
-            })
-            .ok();
-        if automation {
-            automation::serve(cx, window);
-        }
+        open_main_window(cx, host, launch, move |window, cx| {
+            window
+                .update(cx, |workspace, window, cx| {
+                    if let Some(path) = path {
+                        let path = std::path::absolute(&path).unwrap_or(path);
+                        workspace.open(engine::OpenSource::Path(path), cx);
+                    }
+                    window.focus(&gpui::Focusable::focus_handle(workspace, cx), cx);
+                    cx.activate(true);
+                })
+                .ok();
+            if automation {
+                automation::serve(cx, window);
+            }
+        });
     });
 }
 
@@ -181,7 +194,9 @@ fn main() {
     gpui_web::init_logging();
 
     let query = web::query();
-    let client = match engine::WorkerClient::new("engine-worker.js") {
+    let worker = web::engine_worker(query.engine.as_deref());
+    web_sys::console::info_1(&format!("engine: {worker}").into());
+    let client = match engine::WorkerClient::new(worker) {
         Ok(client) => client,
         Err(err) => {
             web_sys::console::error_1(&format!("{err:#}").into());
@@ -198,18 +213,20 @@ fn main() {
     let handle = app.run_embedded(move |cx: &mut App| {
         configure(cx);
         let host = engine::Host { client: client.clone() };
-        let window = open_main_window(cx, host, query.launch);
-        let workspace = window.update(cx, |_, _, cx| cx.entity()).expect("workspace");
-        web::install_file_input(workspace, cx);
-        window
-            .update(cx, |workspace, window, cx| {
-                if let Some(url) = query.binlog {
-                    workspace.open(engine::OpenSource::Url(url), cx);
-                }
-                window.focus(&gpui::Focusable::focus_handle(workspace, cx), cx);
-                cx.activate(true);
-            })
-            .ok();
+        let binlog = query.binlog;
+        open_main_window(cx, host, query.launch, move |window, cx| {
+            let workspace = window.update(cx, |_, _, cx| cx.entity()).expect("workspace");
+            web::install_file_input(workspace, cx);
+            window
+                .update(cx, |workspace, window, cx| {
+                    if let Some(url) = binlog {
+                        workspace.open(engine::OpenSource::Url(url), cx);
+                    }
+                    window.focus(&gpui::Focusable::focus_handle(workspace, cx), cx);
+                    cx.activate(true);
+                })
+                .ok();
+        });
     });
     std::mem::forget(handle);
 }

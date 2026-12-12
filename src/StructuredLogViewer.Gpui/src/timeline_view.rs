@@ -9,7 +9,7 @@ use crate::model::{Timeline, TimelineBlock, format_duration};
 use crate::theme::Theme;
 use gpui::{
     BorderStyle, Bounds, ClickEvent, ContentMask, Context, CursorStyle, EventEmitter, Font, Hsla,
-    MouseMoveEvent, Pixels, Point, ScrollWheelEvent, TextRun, Window, anchored, canvas, deferred,
+    MouseMoveEvent, Pixels, Point, ScrollEvent, TextRun, Window, anchored, canvas, deferred,
     div, point, prelude::*, px, quad, rgb, size,
 };
 use std::sync::Arc;
@@ -304,7 +304,7 @@ impl TimelineView {
         None
     }
 
-    fn on_scroll_wheel(&mut self, event: &ScrollWheelEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_scroll_wheel(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(window.line_height());
         if event.modifiers.alt {
             let dy: f32 = delta.y.into();
@@ -540,7 +540,7 @@ impl Render for TimelineView {
                     .w_full()
                     .overflow_hidden()
                     .cursor(if self.hover.is_some() { CursorStyle::PointingHand } else { CursorStyle::Arrow })
-                    .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+                    .on_scroll(cx.listener(Self::on_scroll_wheel))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
                     .on_click(cx.listener(Self::on_click))
                     .child(chart),

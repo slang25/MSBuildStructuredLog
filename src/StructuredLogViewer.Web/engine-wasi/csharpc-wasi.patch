@@ -1,0 +1,193 @@
+diff --git a/src/Csharpc/CodeGen/ModuleCodeGen.PInvoke.cs b/src/Csharpc/CodeGen/ModuleCodeGen.PInvoke.cs
+index 46fe9262..2ff93330 100644
+--- a/src/Csharpc/CodeGen/ModuleCodeGen.PInvoke.cs
++++ b/src/Csharpc/CodeGen/ModuleCodeGen.PInvoke.cs
+@@ -148,7 +148,10 @@ public sealed partial class ModuleCodeGen
+             || coreLibSystemImport && TryRequestNativeContract("kernel32.dll", entry)
+             || Types.Target.IsWindows && s_forwardedRoutineLibrariesWindows.Contains(library)
+                 && s_forwardedRoutineAssembliesWindows.Contains(method.ContainingAssembly?.Name ?? "") && TryRequestNativeContract(library.ToLowerInvariant(), entry);
+-        if (library == "QCall" && !nativeContract)
++        // CoreLib's SpanHelpers.memmove/memset are QCalls that the runtime answers with the C library's own functions
++        // (Buffer.Memmove takes them for large or overlapping copies): bind them to libc by name.
++        var crtQCall = library == "QCall" && !nativeContract && entry is "memmove" or "memset";
++        if (library == "QCall" && !nativeContract && !crtQCall)
+         {
+             // A runtime QCall without a contract: never a dlopen of "QCall" (a DllNotFoundException .NET never throws), but the explicit
+             // diagnostic, raised if the call is made (CSLLVM0008 for a program that can reach it).
+@@ -166,7 +169,7 @@ public sealed partial class ModuleCodeGen
+             UnsupportedBody(stub, message);
+             return lowered;
+         }
+-        var direct = shim || directPInvoke || nativeContract || (Types.Target.IsWindows ? runtimeSymbol || coreLibSystemImport
++        var direct = shim || directPInvoke || nativeContract || crtQCall || (Types.Target.IsWindows ? runtimeSymbol || coreLibSystemImport
+             : s_directLinkLibraries.Contains(library) && !(Types.Target.IsDarwin && library.Contains(".so", StringComparison.Ordinal)));
+         // Swift's calling convention (ModuleCodeGen.SwiftCalls.cs): through a thunk with the error register, or an explicit diagnostic.
+         LoweredFunction? swiftThunk = null;
+diff --git a/src/Csharpc/Frontend/NativeAotPack.cs b/src/Csharpc/Frontend/NativeAotPack.cs
+index eb772059..2a0cc3a1 100644
+--- a/src/Csharpc/Frontend/NativeAotPack.cs
++++ b/src/Csharpc/Frontend/NativeAotPack.cs
+@@ -57,6 +57,17 @@ public static class NativeAotPack
+     public static bool HasShim(string nativeDirectory, string shim) =>
+         Shims.TryGetValue(shim, out var archives) && archives.All(a => File.Exists(Path.Combine(nativeDirectory, a)));
+ 
++    /// <summary>
++    /// The stand-in "runtime identifier" for WebAssembly when <see cref="WasiShimVariable"/> names a directory holding the
++    /// shims' archives (the names of <see cref="Shims"/>) compiled for wasm32-wasip1 with the WASI SDK.
++    /// </summary>
++    private const string WasiRid = "wasi-wasm";
++
++    public const string WasiShimVariable = "CSHARPC_WASI_SHIM_DIR";
++
++    private static string? WasiShimDirectory =>
++        Environment.GetEnvironmentVariable(WasiShimVariable) is { Length: > 0 } dir ? Path.GetFullPath(dir) : null;
++
+     private static readonly Lock s_lock = new();
+     private static readonly Dictionary<string, string?> s_directories = new(StringComparer.Ordinal);
+ 
+@@ -65,7 +76,9 @@ public static class NativeAotPack
+     {
+         _ when triple.Contains("-apple-", StringComparison.Ordinal) => triple.StartsWith("arm64", StringComparison.Ordinal) || triple.StartsWith("aarch64", StringComparison.Ordinal) ? "osx-arm64" : null,
+         _ when triple.Contains("windows", StringComparison.Ordinal) => triple.StartsWith("x86_64", StringComparison.Ordinal) ? "win-x64" : null,
+-        _ when triple.Contains("wasm", StringComparison.Ordinal) || triple.Contains("musl", StringComparison.Ordinal) => null,
++        // WebAssembly has no NativeAOT pack; a directory of the shims' archives built for wasm32-wasip1 can stand in for it.
++        _ when triple.Contains("wasm", StringComparison.Ordinal) => WasiShimDirectory is not null ? WasiRid : null,
++        _ when triple.Contains("musl", StringComparison.Ordinal) => null,
+         _ when triple.Contains("-linux", StringComparison.Ordinal) => triple.StartsWith("x86_64", StringComparison.Ordinal) ? "linux-x64"
+             : triple.StartsWith("aarch64", StringComparison.Ordinal) || triple.StartsWith("arm64", StringComparison.Ordinal) ? "linux-arm64" : null,
+         _ => null,
+@@ -78,6 +91,12 @@ public static class NativeAotPack
+     public static string? NativeDirectory(string rid, out string? reason)
+     {
+         reason = null;
++        if (rid == WasiRid)
++        {
++            if (WasiShimDirectory is { } wasi && Directory.Exists(wasi)) return wasi;
++            reason = $"{WasiShimVariable} names no directory";
++            return null;
++        }
+         if (SharedFramework.ProductVersion is not { } version)
+         {
+             reason = "the .NET 11 shared framework was not found";
+diff --git a/src/Csharpc/corelib/Globalization/GlobalizationMode.cs b/src/Csharpc/corelib/Globalization/GlobalizationMode.cs
+index b0f3cc9f..30962662 100644
+--- a/src/Csharpc/corelib/Globalization/GlobalizationMode.cs
++++ b/src/Csharpc/corelib/Globalization/GlobalizationMode.cs
+@@ -60,6 +60,34 @@ namespace CsharpcCoreLib.Globalization
+         // 0: not read yet, 1: invariant mode configured, 2: not.
+         private static volatile int s_configuredInvariant;
+ 
++#if CSHARPC_INVARIANT_GLOBALIZATION
++        private const bool ProjectInvariant = true;
++#else
++        private const bool ProjectInvariant = false;
++#endif
++
++        /// <summary>
++        /// Whether the program asked for invariant mode (the switch, the environment variable or the project property), as
++        /// opposed to getting it because there is no ICU (WASI). Only then are linguistic comparisons ordinal on WASI, as in .NET;
++        /// otherwise csharpc approximates ICU's root collation there (UpstreamWasiCollation).
++        /// </summary>
++        internal static bool RequestedInvariant
++        {
++            get
++            {
++                int requested = s_requestedInvariant;
++                if (requested == 0)
++                {
++                    requested = GetBooleanConfig("System.Globalization.Invariant", "DOTNET_SYSTEM_GLOBALIZATION_INVARIANT", ProjectInvariant) ? 1 : 2;
++                    s_requestedInvariant = requested;
++                }
++                return requested == 1;
++            }
++        }
++
++        // 0: not read yet, 1: invariant mode requested, 2: not.
++        private static volatile int s_requestedInvariant;
++
+         internal static bool InvariantNoLoad => Invariant;
+ 
+         /// <summary>Loads ICU before the first call into it (fails like .NET's startup when it is missing).</summary>
+diff --git a/src/Csharpc/corelib/Reflection/Fields.cs b/src/Csharpc/corelib/Reflection/Fields.cs
+index c2afd82e..6aabf7f9 100644
+--- a/src/Csharpc/corelib/Reflection/Fields.cs
++++ b/src/Csharpc/corelib/Reflection/Fields.cs
+@@ -181,6 +181,20 @@ namespace CsharpcCoreLib
+         {
+             byte* info = ReflectionRuntime.Info(type, "fields");
+             ReflectionRuntime.Require(info, type, flags, 256, 512, "fields");
++            return ListedFields(type, info, flags);
++        }
++
++        /// <summary>
++        /// Whether <paramref name="type"/>'s non-public fields are listed except for those of a base type whose reference assembly
++        /// hides them (a class deriving from a BCL class, such as MSBuild's BuildEventArgs from EventArgs): every field the type and its
++        /// IL bases declare is there, so a lookup by name that finds one is exact, and only a miss must throw.
++        /// </summary>
++        private static bool HiddenBelow(byte* info, BindingFlags flags) =>
++            info != null && (flags & BindingFlags.NonPublic) != 0
++            && (ReflectionRecords.InfoDescribed(info) & 8192) != 0 && (ReflectionRecords.InfoDescribed(info) & 512) == 0;
++
++        private static FieldInfo[] ListedFields(Type type, byte* info, BindingFlags flags)
++        {
+             var list = new List<FieldInfo>();
+             byte* records = ReflectionRecords.InfoFields(info);
+             int count = ReflectionRecords.InfoFieldCount(info);
+@@ -201,13 +215,18 @@ namespace CsharpcCoreLib
+         {
+             ArgumentNullException.ThrowIfNull(name);
+             var comparison = (flags & BindingFlags.IgnoreCase) != 0 ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
++            byte* info = ReflectionRuntime.Info(type, "fields");
++            bool hiddenBelow = HiddenBelow(info, flags);
++            if (hiddenBelow) ReflectionRuntime.Require(info, type, flags & ~BindingFlags.NonPublic, 256, 512, "fields");
+             FieldInfo found = null;
+-            foreach (var f in GetFields(type, flags))
++            foreach (var f in hiddenBelow ? ListedFields(type, info, flags) : GetFields(type, flags))
+             {
+                 if (!string.Equals(f.Name, name, comparison)) continue;
+                 if (found == null) found = f;
+                 else if (found.DeclaringType == f.DeclaringType) throw new AmbiguousMatchException("Ambiguous match found for '" + type + " " + f.FieldType + " " + name + "'.");
+             }
++            // Not among the listed fields: it may be one the base type's reference assembly hides.
++            if (found == null && hiddenBelow) ReflectionRuntime.Require(info, type, flags, 256, 512, "fields");
+             return found;
+         }
+     }
+diff --git a/src/Csharpc/corelib/UpstreamWasiCollation.cs b/src/Csharpc/corelib/UpstreamWasiCollation.cs
+index b917acca..e33f606b 100644
+--- a/src/Csharpc/corelib/UpstreamWasiCollation.cs
++++ b/src/Csharpc/corelib/UpstreamWasiCollation.cs
+@@ -1,6 +1,7 @@
+ // Culture-aware string comparison on WASI (#424, #426). WASI has no ICU, so globalization runs in invariant mode there, where .NET's
+ // CompareInfo turns a linguistic comparison ordinal ("Banana" < "apple"). csharpc approximates ICU's root collation instead
+-// (csrt_root_collation_compare, src/runtime/bclmisc.c) for comparisons with no option or IgnoreCase, so sorting Latin text agrees with
++// (csrt_root_collation_compare, src/runtime/bclmisc.c) for comparisons with no option or IgnoreCase, unless the program asked for
++// invariant mode itself (GlobalizationMode.RequestedInvariant: then they are ordinal, as in .NET), so sorting Latin text agrees with
+ // .NET with ICU, as it did before CompareInfo came from the framework's IL. Only the slice wasm32 uses (the slicer's `--wasi`, cut from the
+ // 32-bit CoreLib) points CompareInfo.Compare(ReadOnlySpan<char>, ReadOnlySpan<char>, CompareOptions) here; every other target runs
+ // CoreLib's own. This is that method's IL step for step, with the root collation in the invariant branch.
+@@ -31,7 +32,7 @@ namespace CsharpcCoreLib
+             if ((options & ValidCompareMaskOffFlags) == 0)
+             {
+                 if (!GlobalizationMode.Invariant) return CompareStringCore(compareInfo, string1, string2, options);
+-                if ((options & ~CompareOptions.IgnoreCase) == 0)
++                if ((options & ~CompareOptions.IgnoreCase) == 0 && !GlobalizationMode.RequestedInvariant)
+                     return RootCollationCompare(CoreIntrinsics.ObjectToPointer(string1.ToString()), CoreIntrinsics.ObjectToPointer(string2.ToString()),
+                         (options & CompareOptions.IgnoreCase) != 0 ? 1 : 0);
+                 if ((options & CompareOptions.IgnoreCase) == 0) return string1.SequenceCompareTo(string2);
+diff --git a/src/runtime/gc.c b/src/runtime/gc.c
+index 58431441..f0c72f29 100644
+--- a/src/runtime/gc.c
++++ b/src/runtime/gc.c
+@@ -530,6 +530,11 @@ static Chunk* chunk_map(void) {
+     // Linear memory only grows: take aligned blocks from wasi-libc's allocator (memory.grow).
+     uintptr_t aligned = (uintptr_t)aligned_alloc(CHUNK_SIZE, CHUNK_SIZE);
+     if (!aligned) return NULL;
++    // Unlike a fresh mapping, the block may be memory the allocator had handed out before (a large
++    // object a sweep freed, a native library's buffer): its bytes are stale. Slots claimed but not
++    // handed out yet count as allocated, and marking reads a slot's first word as its method table
++    // (see claim_word), so a fresh chunk must read as zero like a mapped one.
++    memset((void*)aligned, 0, CHUNK_SIZE);
+ #else
+     // Over-allocate and trim so the chunk is CHUNK_SIZE-aligned.
+     size_t span = CHUNK_SIZE * 2;
