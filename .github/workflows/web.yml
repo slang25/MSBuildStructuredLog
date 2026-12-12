@@ -4,8 +4,10 @@ name: web
 # (https://structured-log-viewer.pages.dev) on every push to the default
 # branch -- what src/StructuredLogViewer.Web/deploy.sh does from a dev
 # machine, through the same scripts. Pages' own git integration cannot build
-# it (no Rust 1.97.1, trunk or wasm-tools in its image), so the build runs
-# here and only dist/ and functions/ go up.
+# it (no pinned Rust, trunk, wasm-tools or csharpc toolchain in its image),
+# so the build runs here and only dist/ and functions/ go up. dist/ carries
+# both engines: csharpc's engine.wasm (engine-wasi/) and the dotnet.js
+# fallback (engine/).
 #
 # Needs two repository secrets: CLOUDFLARE_API_TOKEN (an API token with
 # Account > Cloudflare Pages > Edit) and CLOUDFLARE_ACCOUNT_ID. The /gha/*
@@ -21,6 +23,9 @@ on:
       - src/StructuredLogViewer.Web/**
       - src/StructuredLogViewer.Gpui/**
       - src/StructuredLogViewer.NativeBridge/**
+      # engine-wasi's csproj builds the IL csharpc compiles with the repo
+      # root's global.json.
+      - global.json
       # The engine compiles these in, upstream's sync PRs included: the
       # bridge's project references, the two files it pulls in from
       # BinlogMcp, and the repo-root build files those projects inherit
@@ -54,15 +59,21 @@ env:
 
 jobs:
   deploy:
-    runs-on: ubuntu-latest
+    # Pinned rather than ubuntu-latest: csharpc's libLLVM 18 links
+    # libxml2.so.2, which 24.04 has and 26.04 dropped (engine-wasi/README.md).
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
-      # The engine's global.json pins the 10.0.2xx band, which is the one
-      # with a wasm-tools workload.
+      # Two SDKs. engine/global.json pins the 10.0.2xx band, the one with a
+      # wasm-tools workload, for the dotnet.js engine. engine-wasi/build.sh
+      # builds csharpc from source, whose global.json wants 11.0.1xx (and runs
+      # it on .NET 11); the repo root's global.json then picks 11 for the
+      # engine's IL build too.
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: src/StructuredLogViewer.Web/engine/global.json
+          dotnet-version: 11.0.1xx
       - name: wasm-tools workload
         working-directory: src/StructuredLogViewer.Web/engine
         run: dotnet workload install wasm-tools
@@ -79,6 +90,16 @@ jobs:
           curl -fsSL https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz \
             | tar -xz -C "$HOME/.cargo/bin"
           trunk --version
+
+      # wasi-sdk, the csharpc release's libLLVM, csharpc built from source with
+      # the patch, and the zlib shims: ~5 minutes cold. build.sh rebuilds
+      # whatever its pins no longer match, so the key only has to change when
+      # they might.
+      - name: csharpc toolchain cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/csharpc-wasm
+          key: csharpc-wasm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('src/StructuredLogViewer.Web/engine-wasi/build.sh', 'src/StructuredLogViewer.Web/engine-wasi/csharpc-wasi.patch', 'src/StructuredLogViewer.Web/engine-wasi/shims/**') }}
 
       # The workload above was installed with this SDK's own manifests, so
       # the dev machine's manifest pin (engine/build.sh) is not wanted here.
