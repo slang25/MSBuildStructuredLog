@@ -194,7 +194,9 @@ fn main() {
     gpui_web::init_logging();
 
     let query = web::query();
-    let client = match engine::WorkerClient::new("engine-worker.js") {
+    let worker = web::engine_worker(query.engine.as_deref());
+    web_sys::console::info_1(&format!("engine: {worker}").into());
+    let client = match engine::WorkerClient::new(worker) {
         Ok(client) => client,
         Err(err) => {
             web_sys::console::error_1(&format!("{err:#}").into());

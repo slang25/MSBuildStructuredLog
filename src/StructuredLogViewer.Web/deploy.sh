@@ -3,7 +3,8 @@
 #
 #   ./deploy.sh                 build everything, then deploy
 #   ./deploy.sh --skip-build    deploy whatever is in dist/ already
-#   ./deploy.sh --ui-only       skip the .NET publish, then deploy
+#   ./deploy.sh --ui-only       skip both engine builds, then deploy
+#   (other build.sh flags pass through, e.g. --no-dotnet for a csharpc-only dist)
 #
 # Direct upload rather than Pages' git integration: the build needs Rust 1.97.1,
 # trunk and the .NET wasm-tools workload, none of which are in the Pages build

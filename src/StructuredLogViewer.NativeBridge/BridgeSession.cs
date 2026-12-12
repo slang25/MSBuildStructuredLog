@@ -87,10 +87,15 @@ public sealed class BridgeSession
             // Match the viewer: register the optional search extensions so
             // queries like `$secret` and `$nuget` work out of the box.
             build.SearchExtensions.Add(new SecretsSearch(build));
+#if !NO_NUGET_SEARCH
+            // Not in the csharpc web engine (engine-wasi): NuGet.ProjectModel parses
+            // project.assets.json with Newtonsoft.Json, whose Reflection.Emit fast
+            // paths csharpc can't compile.
             build.SearchExtensions.Add(new NuGetSearch(build));
 
             cancellationToken.ThrowIfCancellationRequested();
             AddNuGetNode(build);
+#endif
 
             return new BridgeSession
             {

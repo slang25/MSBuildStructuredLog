@@ -1,0 +1,44 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!-- The engine as a WASI command, for csharpc (build.sh compiles the IL this produces to wasm32-wasip1).
+       Same dispatcher as the dotnet.js engine (../engine/EngineCore.cs); only the host differs. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>StructuredLogViewer.WebEngine</RootNamespace>
+    <AssemblyName>StructuredLogViewer.WasiEngine</AssemblyName>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <InvariantGlobalization>true</InvariantGlobalization>
+    <XmlResolverIsNetworkingEnabledByDefault>false</XmlResolverIsNetworkingEnabledByDefault>
+    <UseSystemResourceKeys>false</UseSystemResourceKeys>
+    <IsPackable>false</IsPackable>
+    <!-- The ILC-shaped switches csharpc reads; nothing here is published with NativeAOT. -->
+    <IsAotCompatible>true</IsAotCompatible>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <!-- No $nuget search: NuGet.ProjectModel reads project.assets.json with Newtonsoft.Json, whose
+         Reflection.Emit paths csharpc can't compile (BridgeSession.cs). -->
+    <DefineConstants>$(DefineConstants);NO_NUGET_SEARCH</DefineConstants>
+  </PropertyGroup>
+
+  <!-- The bridge's classes are compiled in from source rather than referenced, so NO_NUGET_SEARCH
+       reaches BridgeSession.cs. Its C exports (Exports.cs and what only it uses) stay out. -->
+  <PropertyGroup>
+    <BridgeDir>..\..\StructuredLogViewer.NativeBridge\</BridgeDir>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\engine\EngineCore.cs" Link="EngineCore.cs" />
+    <Compile Include="$(BridgeDir)*.cs"
+             Exclude="$(BridgeDir)Exports.cs;$(BridgeDir)NativeStrings.cs;$(BridgeDir)SessionTable.cs;$(BridgeDir)OperationRegistry.cs"
+             Link="Bridge\%(Filename)%(Extension)" />
+    <Compile Include="..\..\BinlogMcp\NodeId.cs" Link="Bridge\NodeId.cs" />
+    <EmbeddedResource Include="..\..\BinlogMcp\SearchSyntax.md" LogicalName="SearchSyntax.md" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\StructuredLogger\StructuredLogger.csproj" />
+    <ProjectReference Include="..\..\StructuredLogger.Utils\StructuredLogger.Utils.csproj" />
+    <ProjectReference Include="..\..\StructuredLogViewer.Semantics\StructuredLogViewer.Semantics.csproj" />
+  </ItemGroup>
+
+</Project>
