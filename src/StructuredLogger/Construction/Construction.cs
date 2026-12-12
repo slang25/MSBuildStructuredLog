@@ -533,7 +533,11 @@ namespace Microsoft.Build.Logging.StructuredLogger
                         Intern(args.Message),
                         Intern(args.HelpKeyword),
                         Intern(args.SenderName),
-                        MessageImportance.Low));
+                        MessageImportance.Low,
+                        args.Timestamp)
+                    {
+                        BuildEventContext = args.BuildEventContext
+                    });
                 }
             }
             catch (Exception ex)
@@ -618,6 +622,25 @@ namespace Microsoft.Build.Logging.StructuredLogger
 
                             AddPropertiesSorted(propertiesFolder, projectEvaluation, projectEvaluationFinished.Properties);
                             AddItems(itemsNode, projectEvaluationFinished.Items);
+                        }
+                    }
+                    else if (e is LoggersRegisteredEventArgs loggersRegistered)
+                    {
+                        // Show the registered loggers as a message, as the viewer did before this event
+                        // had its own type. The message is MSBuild's fallback text, e.g.
+                        // "BinaryLogger wrote to: C:\path\build.binlog".
+                        if (!string.IsNullOrEmpty(loggersRegistered.Message))
+                        {
+                            var message = new BuildMessageEventArgs(
+                                Intern(loggersRegistered.Message),
+                                Intern(loggersRegistered.HelpKeyword),
+                                Intern(loggersRegistered.SenderName),
+                                MessageImportance.Low,
+                                loggersRegistered.Timestamp)
+                            {
+                                BuildEventContext = loggersRegistered.BuildEventContext
+                            };
+                            messageProcessor.Process(message);
                         }
                     }
                     else if (e is BuildCanceledEventArgs buildCanceledEventArgs)
@@ -724,17 +747,45 @@ namespace Microsoft.Build.Logging.StructuredLogger
 
                     var warning = new Warning();
 
-                    string text = args.Message;
+                    // The structured conflict warning's Message is a lazily formatted summary that
+                    // is not shown; read args.Message only for the other warning kinds.
+                    string text;
 
-                    if (parent is ResolveAssemblyReferenceTask rar)
+                    if (args is AssemblyConflictWarningEventArgs conflictWarning)
                     {
-                        var match = Strings.IsFoundConflicts(text);
-                        if (match.Success)
+                        // Structured replacement for the legacy free-text MSB3277 conflict warning
+                        // (binlog format 28). The `else if` below handles that legacy text by matching
+                        // Strings.IsFoundConflicts and parsing the details with ItemGroupParser.ParseThereWasAConflict.
+                        // This event carries the same data structured, so build the same tree from it:
+                        // the warning text is the first line of the legacy message, and the children
+                        // are the conflict header, the loss reason and both dependency chains.
+                        var victor = conflictWarning.Victor;
+                        var victim = conflictWarning.Victim;
+                        ItemGroupParser.AddConflictHeader(
+                            warning,
+                            victor?.FusionName,
+                            victim?.FusionName,
+                            conflictWarning.LossReason,
+                            victim?.IsPrimary ?? false,
+                            stringTable);
+                        ItemGroupParser.AddConflictReferenceDetails(warning, victor, isVictor: true, stringTable);
+                        ItemGroupParser.AddConflictReferenceDetails(warning, victim, isVictor: false, stringTable);
+                        text = string.Format(Strings.FoundConflictsHeader, conflictWarning.SimpleAssemblyName);
+                    }
+                    else
+                    {
+                        text = args.Message;
+
+                        if (parent is ResolveAssemblyReferenceTask rar)
                         {
-                            string details = match.Groups[2].Value;
-                            // https://github.com/KirillOsenkov/MSBuildStructuredLog/issues/443
-                            ItemGroupParser.ParseThereWasAConflict(warning, details, stringTable);
-                            text = text.GetFirstLine();
+                            var match = Strings.IsFoundConflicts(text);
+                            if (match.Success)
+                            {
+                                string details = match.Groups[2].Value;
+                                // https://github.com/KirillOsenkov/MSBuildStructuredLog/issues/443
+                                ItemGroupParser.ParseThereWasAConflict(warning, details, stringTable);
+                                text = text.GetFirstLine();
+                            }
                         }
                     }
 

@@ -469,6 +469,9 @@ namespace Microsoft.Build.Logging.StructuredLogger
                 BinaryLogRecordKind.BuildCanceled => ReadBuildCanceledEventArgs(),
                 BinaryLogRecordKind.LoggersRegistered => ReadLoggersRegisteredEventArgs(),
                 BinaryLogRecordKind.MSBuildServerLifecycle => ReadMSBuildServerLifecycleEventArgs(),
+                BinaryLogRecordKind.AssemblyResolutionSearchTrace => ReadAssemblyResolutionSearchTraceEventArgs(),
+                BinaryLogRecordKind.AssemblyConflictDependencyDetails => ReadAssemblyConflictDependencyDetailsMessageEventArgs(),
+                BinaryLogRecordKind.AssemblyConflictWarning => ReadAssemblyConflictWarningEventArgs(),
                 _ => null,
                 
             };
@@ -1451,6 +1454,7 @@ namespace Microsoft.Build.Logging.StructuredLogger
             e.GlobalProperties = globalProperties;
             e.EntryProjectsFullPath = entries;
             e.TargetNames = targetNames;
+            e.Flags = flags;
             e.SubmissionId = submissionId;
 
             SetCommonFields(e, fields);
@@ -1515,38 +1519,175 @@ namespace Microsoft.Build.Logging.StructuredLogger
             return e;
         }
 
+        // Wire format defined by dotnet/msbuild's own BuildEventArgsWriter/Reader - see dotnet/msbuild#14599.
+        private BuildEventArgs ReadAssemblyResolutionSearchTraceEventArgs()
+        {
+            var fields = ReadBuildEventArgsFields(readImportance: true);
+            var requestedAssemblyName = ReadOptionalString() ?? string.Empty;
+            var targetProcessorArchitecture = ReadOptionalString();
+
+            int count = ReadInt32();
+            var attempts = new AssemblyResolutionSearchAttempt[count];
+            AssemblyResolutionSearchAttempt previous = null;
+            for (int i = 0; i < count; i++)
+            {
+                var unchangedContext = (AssemblyResolutionSearchAttemptContext)_binaryReader.ReadByte();
+                var attempt = new AssemblyResolutionSearchAttempt(
+                    ReadOptionalString(),
+                    (unchangedContext & AssemblyResolutionSearchAttemptContext.SearchPathUnchanged) != 0 ? previous?.SearchPath : ReadOptionalString(),
+                    (unchangedContext & AssemblyResolutionSearchAttemptContext.ParentAssemblyUnchanged) != 0 ? previous?.ParentAssembly : ReadOptionalString(),
+                    ReadOptionalString(),
+                    (AssemblyResolutionSearchResult)ReadInt32(),
+                    ReadOptionalString(),
+                    (unchangedContext & AssemblyResolutionSearchAttemptContext.AssemblyFoldersExUnchanged) != 0 ? (previous?.IsAssemblyFoldersExSearch ?? false) : ReadBoolean());
+                attempts[i] = attempt;
+                previous = attempt;
+            }
+
+            var e = new AssemblyResolutionSearchTraceEventArgs(
+                requestedAssemblyName,
+                targetProcessorArchitecture,
+                attempts,
+                fields.SenderName ?? string.Empty,
+                fields.Importance,
+                fields.Timestamp);
+            SetCommonFields(e, fields);
+            e.ProjectFile = fields.ProjectFile;
+
+            return e;
+        }
+
+        // Wire format defined by dotnet/msbuild's own BuildEventArgsWriter/Reader - see dotnet/msbuild#14601.
+        // Shared by ReadAssemblyConflictDependencyDetailsMessageEventArgs and ReadAssemblyConflictWarningEventArgs below.
+        private AssemblyConflictDependee ReadAssemblyConflictDependee()
+        {
+            var dependeeFullPath = ReadOptionalString();
+            return new(dependeeFullPath ?? string.Empty, ReadStringArray());
+        }
+
+        private AssemblyConflictReferenceDetails ReadAssemblyConflictReferenceDetails()
+        {
+            var fusionName = ReadOptionalString();
+            var fullPath = ReadOptionalString();
+            var isPrimary = ReadBoolean();
+            var isResolved = ReadBoolean();
+            var unresolvedPrimaryItemSpec = ReadOptionalString();
+
+            var primarySourceItemSpecs = ReadStringArray();
+
+            int dependeeCount = ReadInt32();
+            var dependees = dependeeCount == 0 ? Array.Empty<AssemblyConflictDependee>() : new AssemblyConflictDependee[dependeeCount];
+            for (int i = 0; i < dependeeCount; i++)
+            {
+                dependees[i] = ReadAssemblyConflictDependee();
+            }
+
+            return new(
+                fusionName ?? string.Empty,
+                fullPath,
+                isPrimary,
+                isResolved,
+                unresolvedPrimaryItemSpec,
+                primarySourceItemSpecs,
+                dependees);
+        }
+
+        /// <summary>
+        /// Reads a 7-bit encoded count followed by that many deduplicated strings (null read as empty).
+        /// Returns the shared empty array for a zero count; these lists are often empty.
+        /// </summary>
+        private string[] ReadStringArray()
+        {
+            int count = ReadInt32();
+            if (count == 0)
+            {
+                return Array.Empty<string>();
+            }
+
+            var result = new string[count];
+            for (int i = 0; i < count; i++)
+            {
+                result[i] = ReadOptionalString() ?? string.Empty;
+            }
+
+            return result;
+        }
+
+        private BuildEventArgs ReadAssemblyConflictDependencyDetailsMessageEventArgs()
+        {
+            var fields = ReadBuildEventArgsFields(readImportance: true);
+            var victor = ReadAssemblyConflictReferenceDetails();
+            var victim = ReadAssemblyConflictReferenceDetails();
+
+            var e = new AssemblyConflictDependencyDetailsMessageEventArgs(
+                victor,
+                victim,
+                fields.SenderName ?? string.Empty,
+                fields.Importance,
+                fields.Timestamp);
+            SetCommonFields(e, fields);
+            e.ProjectFile = fields.ProjectFile;
+
+            return e;
+        }
+
+        private BuildEventArgs ReadAssemblyConflictWarningEventArgs()
+        {
+            var fields = ReadBuildEventArgsFields();
+            ReadDiagnosticFields(fields);
+
+            var simpleAssemblyName = ReadOptionalString() ?? string.Empty;
+            var lossReason = (AssemblyConflictLossReason)ReadInt32();
+            var victor = ReadAssemblyConflictReferenceDetails();
+            var victim = ReadAssemblyConflictReferenceDetails();
+
+            var e = new AssemblyConflictWarningEventArgs(
+                simpleAssemblyName,
+                lossReason,
+                victor,
+                victim,
+                fields.Code ?? string.Empty,
+                fields.File,
+                fields.LineNumber,
+                fields.ColumnNumber,
+                fields.HelpKeyword,
+                fields.SenderName ?? string.Empty,
+                fields.Timestamp);
+            SetCommonFields(e, fields);
+            e.ProjectFile = fields.ProjectFile;
+
+            return e;
+        }
+
         private BuildEventArgs ReadLoggersRegisteredEventArgs()
         {
-            // Registered-loggers event (binary-log format v26+). This fork does not have a strongly-typed node
-            // for it; read (and discard) the logger list — including each logger's output file paths — so the
-            // record is fully consumed, and surface the "Enabled loggers: ..." text as an ordinary message
-            // instead of skipping it.
+            // Registered-loggers event (binary-log format 26). Field order matches dotnet/msbuild's
+            // BuildEventArgsReader.ReadLoggersRegisteredEventArgs; Construction shows the message text.
             var fields = ReadBuildEventArgsFields();
 
             int count = ReadInt32();
+            var loggers = new RegisteredLoggerInfo[count];
             for (int i = 0; i < count; i++)
             {
-                ReadDeduplicatedString(); // LoggerName
-                ReadDeduplicatedString(); // Parameters
-                if (ReadBoolean())        // has verbosity
+                string loggerName = ReadDeduplicatedString();
+                string parameters = ReadDeduplicatedString();
+
+                LoggerVerbosity? verbosity = null;
+                if (ReadBoolean())
                 {
-                    ReadInt32();          // Verbosity
+                    verbosity = (LoggerVerbosity)ReadInt32();
                 }
 
-                int pathCount = ReadInt32();
-                for (int j = 0; j < pathCount; j++)
-                {
-                    ReadDeduplicatedString(); // output file path
-                }
+                loggers[i] = new RegisteredLoggerInfo(loggerName, ReadStringArray(), verbosity, parameters);
             }
 
-            var e = new BuildMessageEventArgs(
+            var e = new LoggersRegisteredEventArgs(
+                loggers,
                 fields.Message,
                 fields.HelpKeyword,
                 fields.SenderName,
-                fields.Importance);
+                fields.Timestamp);
             SetCommonFields(e, fields);
-            e.ProjectFile = fields.ProjectFile;
 
             return e;
         }
@@ -1566,12 +1707,14 @@ namespace Microsoft.Build.Logging.StructuredLogger
                 if (_fileFormatVersion >= 25)
                 {
                     var reassignmentMessage = GetPropertyReassignmentMessage(propertyName, newValue, previousValue, $"{fields.File} ({fields.LineNumber},{fields.ColumnNumber})");
+                    // Keep Location as it was read so that BuildEventArgsWriter writes the same string back.
+                    // Passing the formatted message here made re-written logs carry the whole message in
+                    // the location slot, which MSBuild then appended after "at" when playing them back.
                     var reassignmentEvent = new PropertyReassignmentEventArgs(
                         propertyName,
                         previousValue,
                         newValue,
-                        // the message contains the location
-                        reassignmentMessage,
+                        location,
                         reassignmentMessage);
                     if (fields.File != null)
                     {
@@ -1879,7 +2022,9 @@ namespace Microsoft.Build.Logging.StructuredLogger
             }
             else
             {
-                result.Importance = default;
+                // Writers leave the Importance flag out for Low (the most common value), so a
+                // missing flag means Low, not default(MessageImportance), which is High.
+                result.Importance = MessageImportance.Low;
             }
 
             return result;
