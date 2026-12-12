@@ -52,6 +52,139 @@ namespace Microsoft.Build.Logging.StructuredLogger
             folder.AddChild(node);
         }
 
+        /// <summary>
+        /// Adds the search attempts of a structured RAR search trace event (binlog format 28) under
+        /// the reference's Parameter node, in the shape the legacy per-line messages produced:
+        /// one "For SearchPath ..." item per search path, with the "Considered ..." lines beneath it.
+        /// Text and grouping follow MSBuild's AssemblyResolutionSearchTraceEventArgs.FormatMessage.
+        /// </summary>
+        private void AddAssemblyResolutionSearchTraceItems(TreeNode parameter, AssemblyResolutionSearchTraceEventArgs args)
+        {
+            Item searchPathItem = null;
+            string lastSearchPath = null;
+
+            foreach (var attempt in args.SearchAttempts)
+            {
+                if (searchPathItem == null || !string.Equals(lastSearchPath, attempt.SearchPath, StringComparison.Ordinal))
+                {
+                    lastSearchPath = attempt.SearchPath;
+                    string searchPathText = attempt.ParentAssembly == null
+                        ? string.Format(Strings.SearchTraceSearchPath, attempt.SearchPath)
+                        : string.Format(Strings.SearchTraceSearchPathAddedByParentAssembly, attempt.SearchPath, attempt.ParentAssembly);
+                    searchPathItem = new Item { Text = Intern(searchPathText) };
+                    parameter.AddChild(searchPathItem);
+
+                    if (attempt.IsAssemblyFoldersExSearch)
+                    {
+                        searchPathItem.AddChild(new Item { Text = Intern(Strings.SearchTraceSearchedAssemblyFoldersEx) });
+                    }
+                }
+
+                string text = attempt.Result switch
+                {
+                    AssemblyResolutionSearchResult.FileNotFound when !attempt.IsAssemblyFoldersExSearch
+                        => string.Format(Strings.SearchTraceFileNotFound, attempt.FileNameAttempted),
+                    AssemblyResolutionSearchResult.FusionNamesDidNotMatch
+                        => string.Format(Strings.SearchTraceFusionNamesDidNotMatch, attempt.FileNameAttempted, attempt.AssemblyName, args.RequestedAssemblyName),
+                    AssemblyResolutionSearchResult.TargetHadNoFusionName
+                        => string.Format(Strings.SearchTraceTargetHadNoFusionName, attempt.FileNameAttempted),
+                    AssemblyResolutionSearchResult.NotInGac
+                        => string.Format(Strings.SearchTraceNotInGac, attempt.FileNameAttempted),
+                    AssemblyResolutionSearchResult.NotAFileNameOnDisk when !attempt.IsAssemblyFoldersExSearch
+                        => string.Format(Strings.SearchTraceNotAFileNameOnDisk, attempt.FileNameAttempted),
+                    AssemblyResolutionSearchResult.ProcessorArchitectureDoesNotMatch
+                        => string.Format(Strings.SearchTraceProcessorArchitectureDoesNotMatch, attempt.FileNameAttempted, attempt.ProcessorArchitecture, args.TargetProcessorArchitecture),
+                    _ => null,
+                };
+
+                if (text != null)
+                {
+                    searchPathItem.AddChild(new Item { Text = Intern(text) });
+                }
+            }
+        }
+
+        /// <summary>
+        /// Fallback for <see cref="AddAssemblyResolutionSearchTraceItems"/> when the task has no
+        /// Results folder yet (the "Primary reference"/"Dependency" header for this reference, which
+        /// MSBuild always logs first, should normally have created it).
+        /// </summary>
+        private Parameter CreateAssemblyResolutionSearchTraceNode(AssemblyResolutionSearchTraceEventArgs args)
+        {
+            var parameter = new Parameter
+            {
+                Name = Intern(args.RequestedAssemblyName)
+            };
+
+            AddAssemblyResolutionSearchTraceItems(parameter, args);
+
+            return parameter;
+        }
+
+        /// <summary>
+        /// Adds the dependency details of a structured RAR conflict (binlog format 28) under the
+        /// node that holds the "There was a conflict between ..." header.
+        /// </summary>
+        private void AddAssemblyConflictDependencyDetails(TreeNode parent, AssemblyConflictDependencyDetailsMessageEventArgs args)
+        {
+            ItemGroupParser.AddConflictReferenceDetails(parent, args.Victor, isVictor: true, stringTable);
+            ItemGroupParser.AddConflictReferenceDetails(parent, args.Victim, isVictor: false, stringTable);
+        }
+
+        /// <summary>
+        /// Fallback for <see cref="AddAssemblyConflictDependencyDetails"/> when the task has no
+        /// Results folder yet (MSBuild logs the "There was a conflict between ..." header as a plain
+        /// message right before this event, which should normally have created it).
+        /// </summary>
+        private Message CreateAssemblyConflictDependencyDetailsNode(AssemblyConflictDependencyDetailsMessageEventArgs args)
+        {
+            var message = new Message
+            {
+                Text = Intern(string.Format(Strings.ConflictFound, args.Victor?.FusionName, args.Victim?.FusionName))
+            };
+            AddAssemblyConflictDependencyDetails(message, args);
+            return message;
+        }
+
+        /// <summary>
+        /// Attaches a structured RAR event (binlog format 28) to the reference Parameter that the
+        /// plain-text "Primary reference"/"Dependency"/"There was a conflict" header created in the
+        /// task's Results folder. Falls back to a node of its own under the task, or under the build
+        /// when the event has no task context.
+        /// </summary>
+        private void ProcessStructuredRarEvent(BuildMessageEventArgs args)
+        {
+            var buildEventContext = args.BuildEventContext;
+            Task task = buildEventContext != null && buildEventContext.TaskId > 0 ? GetTask(args) : null;
+            var referenceParameter = (task as ResolveAssemblyReferenceTask)?.Results?.FindLastChild<Parameter>();
+
+            BaseNode nodeToAdd;
+            if (args is AssemblyResolutionSearchTraceEventArgs searchTrace)
+            {
+                if (referenceParameter != null)
+                {
+                    AddAssemblyResolutionSearchTraceItems(referenceParameter, searchTrace);
+                    return;
+                }
+
+                nodeToAdd = CreateAssemblyResolutionSearchTraceNode(searchTrace);
+            }
+            else
+            {
+                var conflictDetails = (AssemblyConflictDependencyDetailsMessageEventArgs)args;
+                if (referenceParameter != null)
+                {
+                    AddAssemblyConflictDependencyDetails(referenceParameter, conflictDetails);
+                    return;
+                }
+
+                nodeToAdd = CreateAssemblyConflictDependencyDetailsNode(conflictDetails);
+            }
+
+            TreeNode parent = task ?? (TreeNode)construction.Build;
+            parent.AddChild(nodeToAdd);
+        }
+
         public void Process(BuildMessageEventArgs args)
         {
             if (args == null)
@@ -69,6 +202,15 @@ namespace Microsoft.Build.Logging.StructuredLogger
             if (args is MSBuildServerLifecycleEventArgs serverLifecycle)
             {
                 ProcessMSBuildServerLifecycle(serverLifecycle);
+                return;
+            }
+
+            // Structured RAR events (binlog format 28) are rendered from their fields. Handle them
+            // before the args.Message read below: their Message is a lazily formatted summary that
+            // nothing here uses, and there is one such event per RAR reference.
+            if (args is AssemblyResolutionSearchTraceEventArgs || args is AssemblyConflictDependencyDetailsMessageEventArgs)
+            {
+                ProcessStructuredRarEvent(args);
                 return;
             }
 
@@ -688,13 +830,13 @@ namespace Microsoft.Build.Logging.StructuredLogger
                         messageNode = initialAssignmentMessage;
                         string source = propertyInitialValueSetMatch.Groups["Source"].Value;
                         initialAssignmentMessage.Source = source;
+                        initialAssignmentMessage.NewValue = propertyInitialValueSetMatch.Groups["NewValue"].Value;
                         if (Strings.FileLineAndColumnRegex.Match(source) is { } match &&
                             match.Success &&
                             int.TryParse(match.Groups["Line"].Value, out var lineNumber))
                         {
                             initialAssignmentMessage.FilePath = match.Groups["File"].Value;
                             initialAssignmentMessage.Line = lineNumber;
-                            initialAssignmentMessage.NewValue = propertyInitialValueSetMatch.Groups["NewValue"].Value;
                         }
                     }
                 }

@@ -79,8 +79,8 @@ namespace StructuredLogViewer
             };
         }
 
-        private int lastQuickInfoStart;
-        private int lastQuickInfoEnd;
+        private int lastQuickInfoStart = -1;
+        private int lastQuickInfoEnd = -1;
 
         public void RaiseGoToProperty(string property)
         {
@@ -91,7 +91,10 @@ namespace StructuredLogViewer
         {
             var offset = GetOffsetFromMousePosition(mousePosition);
 
-            if (offset >= 0 && lastQuickInfoStart != -1 && lastQuickInfoEnd != -1)
+            // Only skip the recomputation while the tooltip for that word is still showing;
+            // it can be closed without going through CloseToolTip (e.g. by a mouse click),
+            // and then the cached range must not block reopening it.
+            if (offset >= 0 && lastQuickInfoStart != -1 && lastQuickInfoEnd != -1 && toolTip?.IsOpen == true)
             {
                 if (offset >= lastQuickInfoStart && offset <= lastQuickInfoEnd)
                 {
@@ -108,8 +111,6 @@ namespace StructuredLogViewer
                 out string title)
                 || string.IsNullOrEmpty(type) || string.IsNullOrEmpty(title))
             {
-                lastQuickInfoStart = -1;
-                lastQuickInfoEnd = -1;
                 CloseToolTip();
                 return;
             }
@@ -153,6 +154,8 @@ namespace StructuredLogViewer
 
         private void CloseToolTip()
         {
+            lastQuickInfoStart = -1;
+            lastQuickInfoEnd = -1;
             if (toolTip != null)
             {
                 toolTip.IsOpen = false;

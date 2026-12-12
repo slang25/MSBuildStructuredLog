@@ -148,11 +148,7 @@ namespace StructuredLogViewer.Controls
                 return results;
             };
             searchLogControl.ResultsTreeBuilder = BuildResultTree;
-            searchLogControl.WatermarkDisplayed += () =>
-            {
-                Search.ClearSearchResults(Build, SettingsService.MarkResultsInTree);
-                UpdateWatermark();
-            };
+            searchLogControl.WatermarkDisplayed += SearchLogControl_WatermarkDisplayed;
 
             propertiesAndItemsSearch = new PropertiesAndItemsSearch();
 
@@ -173,7 +169,8 @@ namespace StructuredLogViewer.Controls
 
                 return results;
             };
-            propertiesAndItemsControl.ResultsTreeBuilder = BuildResultTree;
+            propertiesAndItemsControl.ResultsTreeBuilder = (results, moreAvailable) =>
+                BuildResultTree(results, moreAvailable, addDuration: true, searchControl: propertiesAndItemsControl);
 
             UpdatePropertiesAndItemsWatermark();
             propertiesAndItemsControl.WatermarkDisplayed += UpdatePropertiesAndItemsWatermark;
@@ -415,6 +412,9 @@ namespace StructuredLogViewer.Controls
             {
                 findInFilesControl.ExecuteSearch = FindInFiles;
                 findInFilesControl.ResultsTreeBuilder = BuildFindResults;
+                findInFilesControl.RecentItemsCategory = "FindInFiles";
+                findInFilesControl.WatermarkDisplayed += UpdateFindInFilesWatermark;
+                UpdateFindInFilesWatermark();
 
                 findInFilesControl.GotFocus += (s, a) => ActiveTreeView = findInFilesControl.ResultsList;
                 findInFilesControl.ResultsList.ItemContainerStyle = treeViewItemStyle;
@@ -479,6 +479,7 @@ Right-clicking a project node may show the 'Preprocess' option if the version of
             navigationHelper.OpenFileRequested += filePath => DisplayFile(filePath);
 
             centralTabControl.SelectionChanged += CentralTabControl_SelectionChanged;
+            leftPaneTabControl.SelectionChanged += LeftPaneTabControl_SelectionChanged;
         }
 
         /// <summary>
@@ -703,7 +704,7 @@ Right-clicking a project node may show the 'Preprocess' option if the version of
             searchLogControl.Dispose();
             searchLogControl.ResultsList.ItemContainerStyle = null;
             searchLogControl.ResultsList.SelectedItemChanged -= ResultsList_SelectionChanged;
-            searchLogControl.WatermarkDisplayed -= UpdatePropertiesAndItemsWatermark;
+            searchLogControl.WatermarkDisplayed -= SearchLogControl_WatermarkDisplayed;
             searchLogControl.ExecuteSearch = null;
             searchLogControl.WatermarkContent = null;
             propertiesAndItemsControl.ResultsList.ItemContainerStyle = null;
@@ -719,6 +720,8 @@ Right-clicking a project node may show the 'Preprocess' option if the version of
             filesTree.DisplayItems(null);
             favoritesTree.ResultsList.ItemContainerStyle = null;
             findInFilesControl.ResultsList.ItemContainerStyle = null;
+            findInFilesControl.WatermarkDisplayed -= UpdateFindInFilesWatermark;
+            findInFilesControl.WatermarkContent = null;
             treeView.RemoveHandler(TreeViewItem.SelectedEvent, (RoutedEventHandler)TreeViewItem_Selected);
             treeView.SelectedItemChanged -= TreeView_SelectedItemChanged;
             treeView.KeyUp -= TreeView_KeyDown;
@@ -727,6 +730,7 @@ Right-clicking a project node may show the 'Preprocess' option if the version of
             treeView.ItemContainerStyle = null;
             treeView.ContextMenu = null;
             centralTabControl.SelectionChanged -= CentralTabControl_SelectionChanged;
+            leftPaneTabControl.SelectionChanged -= LeftPaneTabControl_SelectionChanged;
 
             findTextBox.KeyDown -= FindTextBox_KeyDown;
             searchLogControl.searchTextBox.KeyUp -= SearchTextBox_KeyUp;
@@ -789,6 +793,59 @@ Right-clicking a project node may show the 'Preprocess' option if the version of
             sourceFileResolver = null;
             BaseNode.ClearSelectedNode();
             this.Build = null;
+        }
+
+        private void SearchLogControl_WatermarkDisplayed()
+        {
+            Search.ClearSearchResults(Build, SettingsService.MarkResultsInTree);
+            UpdateWatermark();
+        }
+
+        private void LeftPaneTabControl_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (e.Source != leftPaneTabControl ||
+                e.RemovedItems.Count != 1 || e.AddedItems.Count != 1)
+            {
+                return;
+            }
+
+            var previousSearch = GetSearchControl(e.RemovedItems[0]);
+            var currentSearch = GetSearchControl(e.AddedItems[0]);
+            if (previousSearch == null || currentSearch == null || !previousSearch.IsSearchBoxVisible)
+            {
+                return;
+            }
+
+            var text = previousSearch.SearchText;
+
+            // text that matches no file is not copied to the Files tab, where it would hide all files
+            if (currentSearch == filesTree && !AnyFileMatches(text.Trim()))
+            {
+                return;
+            }
+
+            currentSearch.CopySearchText(text);
+        }
+
+        private SearchAndResultsControl GetSearchControl(object tab)
+        {
+            if (tab == searchLogTab)
+            {
+                return searchLogControl;
+            }
+            if (tab == propertiesAndItemsTab)
+            {
+                return propertiesAndItemsControl;
+            }
+            if (tab == filesTab)
+            {
+                return filesTree;
+            }
+            if (tab == findInFilesTab)
+            {
+                return findInFilesControl;
+            }
+            return null;
         }
 
         private void CentralTabControl_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -858,39 +915,75 @@ Right-clicking a project node may show the 'Preprocess' option if the version of
                 }
                 else if (item is SourceFile file)
                 {
-                    if (string.IsNullOrEmpty(text) || file.SourceFilePath.IndexOf(text, StringComparison.OrdinalIgnoreCase) > -1)
-                    {
-                        visible = true;
-                        file.IsVisible = true;
-                    }
-                    else
-                    {
-                        file.IsVisible = false;
-                    }
-
                     var subItems = file.Children.OfType<NamedNode>();
                     var fileVisibility = UpdateFileVisibility(subItems, text);
-                    file.IsVisible |= fileVisibility;
-                    visible |= fileVisibility;
+                    file.IsVisible = fileVisibility || MatchesFileFilter(file, text);
+                    visible |= file.IsVisible;
                 }
                 else if (item is Target || item is Task)
                 {
-                    if (string.IsNullOrEmpty(text) ||
-                        item.Name.IndexOf(text, StringComparison.OrdinalIgnoreCase) > -1 ||
-                        (text == "$target" && item is Target) ||
-                        (text == "$task" && item is Task))
-                    {
-                        visible = true;
-                        item.IsVisible = true;
-                    }
-                    else
-                    {
-                        item.IsVisible = false;
-                    }
+                    item.IsVisible = MatchesFileFilter(item, text);
+                    visible |= item.IsVisible;
                 }
             }
 
             return visible;
+        }
+
+        private static bool MatchesFileFilter(NamedNode item, string text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return true;
+            }
+
+            if (item is SourceFile file)
+            {
+                return file.SourceFilePath.IndexOf(text, StringComparison.OrdinalIgnoreCase) > -1;
+            }
+
+            return item.Name.IndexOf(text, StringComparison.OrdinalIgnoreCase) > -1 ||
+                (text == "$target" && item is Target) ||
+                (text == "$task" && item is Task);
+        }
+
+        /// <summary>
+        /// Returns true if at least one node is displayed in the Files tab when the text is in its search box.
+        /// </summary>
+        private bool AnyFileMatches(string text)
+        {
+            var list = filesTree.ResultsList.ItemsSource as IEnumerable<object>;
+            return list != null && AnyFileMatches(list.OfType<NamedNode>(), text);
+        }
+
+        private static bool AnyFileMatches(IEnumerable<NamedNode> items, string text)
+        {
+            foreach (var item in items)
+            {
+                if (item is Folder)
+                {
+                    if (AnyFileMatches(item.Children.OfType<NamedNode>(), text))
+                    {
+                        return true;
+                    }
+                }
+                else if (item is SourceFile)
+                {
+                    if (MatchesFileFilter(item, text) || AnyFileMatches(item.Children.OfType<NamedNode>(), text))
+                    {
+                        return true;
+                    }
+                }
+                else if (item is Target || item is Task)
+                {
+                    if (MatchesFileFilter(item, text))
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
         }
 
         public void SelectTree()
@@ -1428,6 +1521,35 @@ Recent (");
             bool isFavorite = node != null && IsFavorite(node);
             favoriteSharedItem.Visibility = !isFavorite ? Visibility.Visible : Visibility.Collapsed;
             unfavoriteSharedItem.Visibility = isFavorite ? Visibility.Visible : Visibility.Collapsed;
+        }
+
+        private void UpdateFindInFilesWatermark()
+        {
+            var watermark = new TextBlock
+            {
+                Text = "Type in the search box to search the full text of embedded files.\n\n"
+            };
+
+            var recentSearches = SettingsService.GetRecentSearchStrings("FindInFiles");
+            if (recentSearches.Any())
+            {
+                watermark.Inlines.Add("Recent (");
+                var clearRecentHyperlink = new Hyperlink(new Run("clear"));
+                clearRecentHyperlink.Click += (s, e) =>
+                {
+                    SettingsService.RemoveAllRecentSearchText("FindInFiles");
+                    UpdateFindInFilesWatermark();
+                };
+                watermark.Inlines.Add(clearRecentHyperlink);
+                watermark.Inlines.Add("):\n");
+
+                foreach (var recentSearch in recentSearches)
+                {
+                    watermark.Inlines.Add(MakeLink(recentSearch, findInFilesControl));
+                }
+            }
+
+            findInFilesControl.WatermarkContent = watermark;
         }
 
         private object FindInFiles(string searchText, int maxResults, CancellationToken cancellationToken)
@@ -2895,8 +3017,12 @@ Recent (");
                 {
                     case AbstractDiagnostic diagnostic:
                         var path = diagnostic.File;
-                        if (!DisplayFile(path, diagnostic.LineNumber) &&
-                            path != null &&
+                        if (DisplayFile(path, diagnostic.LineNumber, diagnostic.ColumnNumber))
+                        {
+                            return true;
+                        }
+
+                        if (path != null &&
                             !Path.IsPathRooted(path) &&
                             diagnostic.ProjectFile != null)
                         {
@@ -2975,7 +3101,8 @@ Recent (");
                             }
                         }
 
-                        return DisplayFile(hasSourceFile.SourceFilePath, line, evaluation: evaluation);
+                        int column = hasSourceFile is Import sourceImport ? sourceImport.Column : 0;
+                        return DisplayFile(hasSourceFile.SourceFilePath, line, column, evaluation);
                     case SourceFileLine sourceFileLine when sourceFileLine.Parent is SourceFile sourceFile && sourceFile.SourceFilePath != null:
                         return DisplayFile(sourceFile.SourceFilePath, sourceFileLine.LineNumber);
                     case Property property:
@@ -3123,7 +3250,7 @@ Recent (");
             }
 
             string sourceFilePath = target.SourceFilePath;
-            return DisplayFile(sourceFilePath, line);
+            return DisplayFile(sourceFilePath, line, evaluation: target.Project.GetEvaluation());
         }
 
         private bool DisplayTask(Task task)
@@ -3131,17 +3258,18 @@ Recent (");
             var sourceFilePath = task.SourceFilePath;
             var parent = task.Parent;
             var name = task.Name;
+            var evaluation = task.GetNearestParent<Project>()?.GetEvaluation();
             if (parent is not Target target)
             {
-                return DisplayFile(sourceFilePath);
+                return DisplayFile(sourceFilePath, evaluation: evaluation);
             }
 
             if (task.LineNumber.HasValue && task.LineNumber.Value > 0)
             {
-                return DisplayFile(sourceFilePath, task.LineNumber.Value);
+                return DisplayFile(sourceFilePath, task.LineNumber.Value, evaluation: evaluation);
             }
 
-            return DisplayTarget(sourceFilePath, target.Name, name);
+            return DisplayTarget(sourceFilePath, target.Name, name, evaluation);
         }
 
         public bool DisplayTarget(string sourceFilePath, string targetName, string taskName = null, ProjectEvaluation evaluation = null)
@@ -3202,6 +3330,11 @@ Recent (");
 
         public IEnumerable BuildResultTree(object resultsObject, bool moreAvailable = false, bool addDuration = true)
         {
+            return BuildResultTree(resultsObject, moreAvailable, addDuration, searchLogControl);
+        }
+
+        private IEnumerable BuildResultTree(object resultsObject, bool moreAvailable, bool addDuration, SearchAndResultsControl searchControl)
+        {
             var folder = ResultTree.BuildResultTree(
                 resultsObject,
                 Elapsed,
@@ -3222,7 +3355,7 @@ Recent (");
                 showAllButton.OnClick = () =>
                 {
                     showAllButton.IsEnabled = false;
-                    searchLogControl.TriggerSearch(searchLogControl.SearchText, int.MaxValue);
+                    searchControl.TriggerSearch(searchControl.SearchText, int.MaxValue);
                 };
 
                 folder.AddChildAtBeginning(showAllButton);
