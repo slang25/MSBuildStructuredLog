@@ -6,9 +6,10 @@
 #   ./deploy.sh --ui-only       skip both engine builds, then deploy
 #   (other build.sh flags pass through, e.g. --no-dotnet for a csharpc-only dist)
 #
-# Direct upload rather than Pages' git integration: the build needs Rust 1.97.1,
-# trunk and the .NET wasm-tools workload, none of which are in the Pages build
-# image. So the build happens here and only dist/ goes up.
+# Direct upload rather than Pages' git integration: the build needs the pinned Rust,
+# trunk, the .NET wasm-tools workload and the csharpc toolchain, none of which are
+# in the Pages build image. So the build happens here (or in .github/workflows/web.yml)
+# and only dist/ goes up.
 #
 # CF_PAGES_PROJECT overrides the project name. `npx wrangler login` first.
 # /gha/* needs the GitHub App's secrets on the project; see README.md.
