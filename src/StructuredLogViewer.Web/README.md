@@ -4,19 +4,35 @@ The gpui viewer in the browser, with the .NET engine running in a Web
 Worker. Same Rust UI as `../StructuredLogViewer.Gpui` (it is the same
 crate, compiled for `wasm32-unknown-unknown` with `gpui_web`), same engine
 as the native app (`StructuredLogger` behind the bridge's
-`BridgeSession`/`NodeFormatter`/`SearchExecution`, compiled to
-browser-wasm).
+`BridgeSession`/`NodeFormatter`/`SearchExecution`). The engine ships in two
+builds of the same C# (`engine/EngineCore.cs`):
+
+- **csharpc** (`engine-wasi/`): compiled ahead of time to one `engine.wasm`
+  (wasm32-wasip1) by [csharpc](https://github.com/jonathanperis/csharpc), with
+  no .NET runtime in the page. It needs WebAssembly JSPI, which Chrome has had
+  since 137. This is the default wherever JSPI exists. See
+  `engine-wasi/README.md`.
+- **dotnet.js** (`engine/`): browser-wasm on Mono. It is the fallback without
+  JSPI.
+
+`?engine=csharpc` or `?engine=dotnet` in the page URL overrides the choice.
 
 ```
 browser tab
  ├─ main thread: gpui UI (Rust → wasm32, WebGPU canvas)      dist/structured-log-viewer-gpui_bg.wasm
  │     src/engine.rs `web` backend: {id, method, args} ⇄ {id, ok, result}
- └─ Web Worker: dotnet.js + engine (browser-wasm)             dist/_framework/, dist/engine-worker.js
-       engine/Engine.cs  [JSExport] Call(method, argsJson) → mslog.h-shaped JSON
+ └─ Web Worker, one of:
+     csharpc: engine.wasm under a JSPI WASI shim               dist/engine.wasm, dist/engine-wasi-worker.js
+       engine-wasi/Program.cs  stdin "method\targs" → stdout JSON
+     dotnet.js + engine (browser-wasm)                         dist/_framework/, dist/engine-worker.js
+       engine/Engine.cs  [JSExport] Call(method, argsJson)
+   both → EngineCore.Call(method, argsJson) → mslog.h-shaped JSON
 ```
 
-The page's only JavaScript is `engine/wwwroot/engine-worker.js` (~210 lines): it
-boots the runtime, writes the chosen binlog into the in-memory filesystem
+The page's JavaScript is the engine worker. The dotnet.js one is
+`engine/wwwroot/engine-worker.js`; the csharpc one is
+`engine-wasi/wwwroot/engine-wasi-worker.js` plus its WASI shim. Both share
+`engine/wwwroot/binlog-source.js`. The dotnet.js worker boots the runtime, writes the chosen binlog into the in-memory filesystem
 (unpacking it first if it arrived zipped), and forwards messages to the one
 exported C# method. Inside each module the
 calls are direct; the seam is the worker's message port, which is also what
@@ -30,15 +46,20 @@ never shrinks on its own.
 
 ```sh
 cd src/StructuredLogViewer.Web
-./build.sh                # engine publish (~30 s) + trunk build (~1 min) → dist/, then serves :8780
-./build.sh --ui-only      # reuse the last engine publish
+./build.sh                # both engines + trunk build (~1 min) → dist/, then serves :8780
+./build.sh --no-dotnet    # csharpc engine only (engine/build.sh is pinned to a macOS install)
+./build.sh --no-csharpc   # dotnet.js engine only
+./build.sh --ui-only      # reuse the last engine builds
 # open http://127.0.0.1:8780/?binlog=sample.binlog
 ```
 
-Prerequisites (all user-level, already on this machine): Rust 1.97.1 with the
-`wasm32-unknown-unknown` target, `trunk` (Homebrew), the .NET 10.0.203 SDK
+Prerequisites (all user-level, already on this machine): Rust 1.100.0 with the
+`wasm32-unknown-unknown` target (both pinned by the UI crate's
+`rust-toolchain.toml`), `trunk` (Homebrew, or the release binary), the .NET 10.0.203 SDK
 with the wasm-tools workload (engine/build.sh pins the workload manifest so
-it resolves without sudo — see engine/README.md).
+it resolves without sudo — see engine/README.md). The csharpc engine fetches
+its own toolchain on first build and needs the .NET 11 SDK to build csharpc
+(engine-wasi/README.md).
 
 URL parameters stand in for the command line: `binlog=<url>`, `search=`,
 `reveal=<nodeId>`, `source=<path>&line=N`, `timeline`. The "Open…" button
@@ -158,13 +179,16 @@ so a synthetic click needs a frame between down and up (macOS System Events
 clicks don't leave one either, which is why the native click tests earlier
 in this spike never fired).
 
-Sizes: UI wasm 11 MB uncompressed (no wasm-opt; ~3.5 MB gzip). Engine
-`_framework`: 31 MB with Mono AOT (the default), 9.7 MB interpreter
-(`AOT=0 engine/build.sh`).
+Sizes: UI wasm 13 MB uncompressed on gpui-fast (11 MB on zed's gpui
+before it; no wasm-opt; 4.2 MB gzip, was ~3.5 MB). csharpc engine:
+`engine.wasm` 14.7 MB (4.6 MB gzip). dotnet.js engine `_framework`: 31 MB
+with Mono AOT (the default), 9.7 MB interpreter (`AOT=0 engine/build.sh`).
 
-Engine timings on the sample binlog, measured back to back on the engine's
-own `test.html` in the same Chrome session, warm cache (page-side round trip
-through the worker):
+dotnet.js engine timings on the sample binlog, measured back to back on the
+engine's own `test.html` in the same Chrome session, warm cache (page-side
+round trip through the worker). The csharpc engine opens the same binlog in
+about 200 ms; its table is in engine-wasi/README.md (measured on a different
+machine):
 
 | call | interpreter | AOT |
 | --- | --- | --- |

@@ -82,8 +82,11 @@ command that needs it.
 
 ## Render cost (`perf`, `scripts/perf.py`)
 
-gpui rebuilds every view in the window whenever any one of them notifies,
-unless the view is embedded *cached*. The workspace embeds the tree, the
+Upstream gpui rebuilds every view in the window whenever any one of them
+notifies, unless the view is embedded *cached*. gpui-fast (what this crate
+builds on) retains every view whose dependencies did not change, cached or
+not, but the explicit caching stays: it is what the code was measured
+against, and it still documents intent. The workspace embeds the tree, the
 timeline, the source well and every sidebar pane with
 `workspace::cached`, and the well embeds the inspector the same way, so a
 hover in the tree re-renders the tree (and its ancestors: the workspace
@@ -97,6 +100,11 @@ root) and nothing else. Two rules keep that true:
   re-renders every cached view. `cx.notify(view)` (with
   `window.current_view()` captured during paint, as the scrollbars do)
   repaints just the owner.
+- Under gpui-fast, nothing drawn should read `window.mouse_position()` or
+  `window.modifiers()` unless it really changes with them: the read is a
+  dependency, and the view is drawn again on every pointer move. The
+  scrollbars once did, and every pane with one re-rendered on a hover in
+  the tree.
 
 Every `render` and list processor holds a `perf::scope`, which counts
 calls (and rows built) while `--automation` is on. `{"cmd":"perf"}`

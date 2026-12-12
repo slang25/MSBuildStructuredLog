@@ -26,7 +26,10 @@
     const bytes = (n) => `${(n / 1024 / 1024).toFixed(2)} MB`;
 
     const t0 = performance.now();
-    const worker = new Worker('./engine-worker.js', { type: 'module' });
+    // ?engine=csharpc runs the same test against engine-wasi-worker.js (engine.wasm).
+    const csharpc = new URLSearchParams(location.search).get('engine') === 'csharpc';
+    const worker = new Worker(csharpc ? './engine-wasi-worker.js' : './engine-worker.js', { type: 'module' });
+    if (csharpc) document.querySelector('h1').textContent = 'StructuredLogViewer engine (csharpc, wasm32-wasip1) \u2014 protocol test';
     const pending = new Map();
     let nextId = 1;
     const ready = new Promise((resolve, reject) => {
