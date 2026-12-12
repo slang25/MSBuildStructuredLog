@@ -39,7 +39,9 @@ two apart. It picks this one wherever `WebAssembly.Suspending` exists (Chrome 13
 - **Compression shims**: `shims/build-shims.sh` builds zlib 1.3.1 and .NET 11's
   `pal_zlib.c` for wasm32-wasip1. These replace the `libSystem.IO.Compression.Native`
   that a NativeAOT runtime pack would provide, which is needed because binlogs are
-  gzip streams.
+  gzip streams. .NET ships zlib-ng, so data the engine compresses comes out byte-for-byte
+  different, though it still round-trips. The engine only decompresses, so this doesn't
+  matter here.
 
 libLLVM 18 links `libxml2.so.2`, which Ubuntu 26.04 no longer ships. Put a `libxml2.so.2`
 and the `libicuuc.so.76`/`libicudata.so.76` it needs (Debian's `libxml2` 2.9.14 and
@@ -109,8 +111,10 @@ differed are expected:
   session. Nothing the parity run exercises reaches a stub.
 - **User name.** `$secret` searches flag the current user name wherever it appears as a
   substring. The worker sets `USER=x-binlog-viewer`, a name no build log contains. If
-  `USER` is left unset, csharpc on WASI falls back to a passwd lookup that never returns,
-  and the search hangs.
+  `USER` is left unset, `Environment.UserName` is `""`, and the search hangs:
+  `UserNameDetector` in DotUtils.MsBuild.SensitiveDataDetector loops on `IndexOf("")`,
+  advancing by the name's length. On Linux, CoreCLR takes the name from passwd instead and
+  ignores `USER`.
 - **The monotonic clock** counts from when the worker started. If it is given an
   epoch-sized value, csharpc's `Stopwatch` overflows.
 - **Memory.** The staged binlog is a JS `Uint8Array` (MemFs) outside the wasm heap, so it
@@ -120,7 +124,10 @@ differed are expected:
 ## csharpc-wasi.patch
 
 The patch is against csharpc `5ba69a44`. Every change is a csharpc bug or gap that the
-engine ran into, and each one could go upstream:
+engine ran into. Each one is up for review upstream, as jonathanperis/csharpc #796–#800, in
+the order of the table below. #796 takes the shim folder as a `--framework-native-path` CLI
+option rather than the environment variable used here. Once those merge, the patch can go
+and `CSHARPC_REV` can move forward.
 
 | file | what |
 | --- | --- |

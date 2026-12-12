@@ -50,7 +50,8 @@ export class WasiEngine {
             args: ['engine'],
             // USER is Environment.UserName, which `$secret` searches flag wherever it appears as a
             // substring, so it must be a name no build log contains. Leaving it unset is worse: the
-            // csharpc build then falls back to a passwd lookup that never returns on WASI.
+            // name is then "", and the detector (DotUtils.MsBuild.SensitiveDataDetector) loops
+            // forever on IndexOf("") because it advances by the name's length.
             env: ['USER=x-binlog-viewer', 'HOME=/home', 'TMPDIR=/tmp'],
             stdout: (line) => this.#reply(line),
             stderr: (line) => this.#stderr(line),
