@@ -31,7 +31,7 @@ use crate::workspace::Workspace;
 use gpui::prelude::*;
 use gpui::{
     App, Bounds, IntoElement, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, PlatformInput, Point, ScrollDelta, ScrollWheelEvent, TouchPhase, WindowHandle, canvas, div, point, px,
+    Pixels, PlatformInput, Point, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, WindowHandle, canvas, div, point, px,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -223,9 +223,12 @@ pub fn serve(cx: &mut App, window: WindowHandle<Workspace>) {
 async fn apply(command: Command, window: WindowHandle<Workspace>, cx: &mut gpui::AsyncApp) -> anyhow::Result<Option<Value>> {
     match command {
         Command::Keys { keys } => {
+            // `parse` takes only 'static literals now; dynamic input goes
+            // through `parse_with_os`, which also resolves `secondary-`.
+            let os = cx.update(|cx| cx.platform_info().os);
             let keystrokes: Vec<Keystroke> = keys
                 .split_whitespace()
-                .map(|k| Keystroke::parse(k).map_err(|e| anyhow::anyhow!("{e:?}")))
+                .map(|k| Keystroke::parse_with_os(k, os).map_err(|e| anyhow::anyhow!("{e:?}")))
                 .collect::<anyhow::Result<_>>()?;
             cx.update_window(window.into(), |_, window, cx| {
                 for keystroke in keystrokes {
@@ -235,9 +238,10 @@ async fn apply(command: Command, window: WindowHandle<Workspace>, cx: &mut gpui:
             Ok(None)
         }
         Command::Type { text } => {
+            let os = cx.update(|cx| cx.platform_info().os);
             let keystrokes: Vec<Keystroke> = text
                 .chars()
-                .map(|c| Keystroke::parse(&c.to_string()).map_err(|e| anyhow::anyhow!("{e:?}")))
+                .map(|c| Keystroke::parse_with_os(&c.to_string(), os).map_err(|e| anyhow::anyhow!("{e:?}")))
                 .collect::<anyhow::Result<_>>()?;
             cx.update_window(window.into(), |_, window, cx| {
                 for keystroke in keystrokes {
@@ -317,11 +321,12 @@ async fn apply(command: Command, window: WindowHandle<Workspace>, cx: &mut gpui:
                     cx,
                 );
                 window.dispatch_event(
-                    PlatformInput::ScrollWheel(ScrollWheelEvent {
+                    PlatformInput::Scroll(ScrollEvent {
                         position,
                         delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
                         modifiers: Modifiers::default(),
                         touch_phase: phase,
+                        source: ScrollSource::Pointer,
                     }),
                     cx,
                 );

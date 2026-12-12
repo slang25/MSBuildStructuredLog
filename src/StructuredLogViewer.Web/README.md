@@ -35,8 +35,9 @@ cd src/StructuredLogViewer.Web
 # open http://127.0.0.1:8780/?binlog=sample.binlog
 ```
 
-Prerequisites (all user-level, already on this machine): Rust 1.97.1 with the
-`wasm32-unknown-unknown` target, `trunk` (Homebrew), the .NET 10.0.203 SDK
+Prerequisites (all user-level, already on this machine): Rust 1.100.0 with the
+`wasm32-unknown-unknown` target (both pinned by the UI crate's
+`rust-toolchain.toml`), `trunk` (Homebrew, or the release binary), the .NET 10.0.203 SDK
 with the wasm-tools workload (engine/build.sh pins the workload manifest so
 it resolves without sudo — see engine/README.md).
 
@@ -158,7 +159,8 @@ so a synthetic click needs a frame between down and up (macOS System Events
 clicks don't leave one either, which is why the native click tests earlier
 in this spike never fired).
 
-Sizes: UI wasm 11 MB uncompressed (no wasm-opt; ~3.5 MB gzip). Engine
+Sizes: UI wasm 13 MB uncompressed on gpui-fast (11 MB on zed's gpui
+before it; no wasm-opt; 4.2 MB gzip, was ~3.5 MB). Engine
 `_framework`: 31 MB with Mono AOT (the default), 9.7 MB interpreter
 (`AOT=0 engine/build.sh`).
 

@@ -8,9 +8,15 @@
 //! This is one `canvas` overlaid on the scrolling content. It reads the
 //! geometry straight off the [`ScrollHandle`] each frame, paints a thumb per
 //! overflowing axis, and registers window-level mouse handlers so a drag
-//! keeps working after the pointer leaves the thumb. Drag state lives in an
-//! `Rc<RefCell<_>>` the view owns, because paint closures cannot borrow the
-//! view.
+//! keeps working after the pointer leaves the thumb. Drag and hover state
+//! live in an `Rc<RefCell<_>>` the view owns, because paint closures cannot
+//! borrow the view.
+//!
+//! Paint never asks the window where the pointer is: gpui-fast records
+//! `window.mouse_position()` as something the view read, and draws the view
+//! again on every pointer move anywhere in the window. A window-level
+//! listener notices the pointer crossing the region instead, keeps the
+//! answer here and notifies the view only then.
 
 use crate::theme::Theme;
 use gpui::{
@@ -41,10 +47,17 @@ struct Drag {
     offset: Pixels,
 }
 
+#[derive(Default)]
+struct State {
+    drag: Option<Drag>,
+    /// Whether the pointer is over the region, as of the last pointer move.
+    hovered: bool,
+}
+
 /// The bit of scrollbar state that has to survive between frames. One per
 /// scrollable region; the view owns it and hands out clones.
 #[derive(Clone, Default)]
-pub struct Scrollbars(Rc<RefCell<Option<Drag>>>);
+pub struct Scrollbars(Rc<RefCell<State>>);
 
 impl Scrollbars {
     pub fn new() -> Scrollbars {
@@ -53,7 +66,7 @@ impl Scrollbars {
 
     /// An element to overlay on the scrolling content, sized to it.
     pub fn render(&self, handle: &ScrollHandle, theme: &Theme) -> gpui::AnyElement {
-        let drag = self.0.clone();
+        let state = self.0.clone();
         let handle = handle.clone();
         let theme = *theme;
         div()
@@ -63,7 +76,7 @@ impl Scrollbars {
             // content, they must not eat its clicks or wheel events. The
             // drag is handled with window-level listeners instead.
             .child(
-                canvas(|_, _, _| (), move |bounds, _, window, _| paint(bounds, &handle, &drag, &theme, window))
+                canvas(|_, _, _| (), move |bounds, _, window, _| paint(bounds, &handle, &state, &theme, window))
                     .size_full(),
             )
             .into_any_element()
@@ -89,11 +102,13 @@ fn thumb(handle: &ScrollHandle, axis: Axis, track_length: f32) -> Option<(f32, f
     Some((start, length))
 }
 
-fn paint(bounds: Bounds<Pixels>, handle: &ScrollHandle, drag: &Rc<RefCell<Option<Drag>>>, theme: &Theme, window: &mut Window) {
+fn paint(bounds: Bounds<Pixels>, handle: &ScrollHandle, state: &Rc<RefCell<State>>, theme: &Theme, window: &mut Window) {
     let width: f32 = bounds.size.width.into();
     let height: f32 = bounds.size.height.into();
-    let hovered = bounds.contains(&window.mouse_position());
-    let dragging = drag.borrow().is_some();
+    let (hovered, dragging) = {
+        let state = state.borrow();
+        (state.hovered, state.drag.is_some())
+    };
 
     // Both tracks stop short of the corner so the thumbs never overlap.
     let v_track = height - if thumb(handle, Axis::Horizontal, width).is_some() { CORNER } else { 0. };
@@ -146,20 +161,25 @@ fn paint(bounds: Bounds<Pixels>, handle: &ScrollHandle, drag: &Rc<RefCell<Option
 
     // The thumbs brighten under the pointer; nothing else repaints this
     // view when the pointer merely crosses into it.
-    window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
-        if phase == DispatchPhase::Capture && bounds.contains(&event.position) != hovered {
-            cx.notify(view);
-        }
-    });
+    {
+        let state = state.clone();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
+            let inside = bounds.contains(&event.position);
+            if phase == DispatchPhase::Capture && inside != state.borrow().hovered {
+                state.borrow_mut().hovered = inside;
+                cx.notify(view);
+            }
+        });
+    }
 
     // ----- dragging -----
     //
     // Registered on the window rather than the element so the drag survives
     // the pointer leaving the thumb, which is most of a scrollbar's job.
     {
-        let drag = drag.clone();
+        let state = state.clone();
         let handle = handle.clone();
-        window.on_mouse_event(move |event: &MouseDownEvent, phase, _window, _cx| {
+        window.on_mouse_event(move |event: &MouseDownEvent, phase, _window, cx| {
             if phase != DispatchPhase::Bubble || event.button != MouseButton::Left {
                 return;
             }
@@ -172,18 +192,22 @@ fn paint(bounds: Bounds<Pixels>, handle: &ScrollHandle, drag: &Rc<RefCell<Option
                 None
             };
             if started.is_some() {
-                *drag.borrow_mut() = started;
+                state.borrow_mut().drag = started;
+                // The thumb brightens for the drag. gpui-fast redraws a view
+                // only when something it read changed, and this RefCell is
+                // not tracked, so say so.
+                cx.notify(view);
             }
         });
     }
     {
-        let drag = drag.clone();
+        let state = state.clone();
         let handle = handle.clone();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, _window, cx| {
             if phase != DispatchPhase::Bubble {
                 return;
             }
-            let Some(state) = *drag.borrow() else { return };
+            let Some(state) = state.borrow().drag else { return };
             let (track, extent, max, position) = match state.axis {
                 Axis::Vertical => (v_track, vertical.map_or(0., |(_, l)| l), handle.max_offset().y, event.position.y),
                 Axis::Horizontal => (h_track, horizontal.map_or(0., |(_, l)| l), handle.max_offset().x, event.position.x),
@@ -205,9 +229,9 @@ fn paint(bounds: Bounds<Pixels>, handle: &ScrollHandle, drag: &Rc<RefCell<Option
         });
     }
     {
-        let drag = drag.clone();
+        let state = state.clone();
         window.on_mouse_event(move |_: &MouseUpEvent, phase, _window, cx| {
-            if phase == DispatchPhase::Bubble && drag.borrow_mut().take().is_some() {
+            if phase == DispatchPhase::Bubble && state.borrow_mut().drag.take().is_some() {
                 cx.notify(view);
             }
         });

@@ -1,5 +1,7 @@
-# Zed's gpui at the pinned rev needs this; rustup installs it for this
-# directory only and leaves the default toolchain alone.
+# The channel gpui-fast's pinned rev builds with; rustup installs it for this
+# directory only and leaves the default toolchain alone. wasm32 is for the web
+# build (trunk, ../StructuredLogViewer.Web/build.sh).
 [toolchain]
-channel = "1.97.1"
+channel = "1.100.0"
 profile = "minimal"
+targets = ["wasm32-unknown-unknown"]

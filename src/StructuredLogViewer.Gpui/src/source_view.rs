@@ -17,7 +17,7 @@ use gpui::{
     App, Bounds, ClickEvent, ClipboardItem, Context, CursorStyle, ElementId, Entity, EventEmitter,
     FocusHandle, Focusable, FontWeight, HighlightStyle, InteractiveText, ListHorizontalSizingBehavior,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point,
-    ScrollStrategy, ScrollWheelEvent, StyledText, Task, UnderlineStyle, UniformListScrollHandle,
+    ScrollStrategy, ScrollEvent, StyledText, Task, UnderlineStyle, UniformListScrollHandle,
     Window, actions, anchored, canvas, deferred, div, point, prelude::*, px, uniform_list,
 };
 use std::collections::{HashMap, HashSet};
@@ -1056,7 +1056,7 @@ impl SourceWell {
         cx.notify();
     }
 
-    fn on_scroll(&mut self, _: &ScrollWheelEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_scroll(&mut self, _: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         if self.quick_info.is_some() || self.chooser.is_some() {
             self.dismiss(cx);
         }
@@ -1465,7 +1465,7 @@ impl SourceWell {
             .on_mouse_move(cx.listener(Self::on_editor_mouse_move))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_editor_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_editor_mouse_up))
-            .on_scroll_wheel(cx.listener(Self::on_scroll))
+            .on_scroll(cx.listener(Self::on_scroll))
             .on_modifiers_changed(cx.listener(Self::on_modifiers))
             .cursor(CursorStyle::IBeam)
             .child(selection_layer)
